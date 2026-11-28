@@ -31,8 +31,6 @@ class FirebaseCloudSync:
         return len(clave) > 20 and not clave.startswith("PEGA_")
 
     def autenticar_solo_login(self, rut: str, clave: str) -> str:
-        """Verifica credenciales en Firebase Auth sin registrar usuarios nuevos.
-        Devuelve: 'ok' | 'credenciales' | 'error_red'."""
         if not self.configurado:
             return "error_red"
         payload = {
@@ -57,7 +55,6 @@ class FirebaseCloudSync:
             return "error_red"
 
     def autenticar_o_registrar(self, rut: str, clave: str) -> bool:
-        """Inicia sesión en Firebase; si la cuenta Auth aún no existe, la crea."""
         if not self.configurado:
             return False
         estado = self.autenticar_solo_login(rut, clave)
@@ -104,7 +101,6 @@ class FirebaseCloudSync:
 
     # -------------------- USUARIOS Y SOLICITUDES --------------------
     def guardar_perfil_usuario(self, rut: str, nombre: str, correo: str | None, rol: str, activo: bool) -> bool:
-        """Crea o actualiza el perfil del usuario en Firestore: usuarios/{rut}."""
         if not self.id_token:
             return False
         rut_norm = rut.lower()
@@ -126,7 +122,6 @@ class FirebaseCloudSync:
             return False
 
     def obtener_perfil_usuario(self, rut: str) -> dict | None:
-        """Lee el perfil usuarios/{rut} desde Firestore."""
         if not self.id_token:
             return None
         url = f"{FIRESTORE_BASE_URL}/usuarios/{rut.lower()}"
@@ -147,7 +142,6 @@ class FirebaseCloudSync:
             return None
 
     def listar_todos_usuarios(self) -> list[dict]:
-        """Solo el administrador puede listar todos los documentos en /usuarios."""
         if not self.id_token:
             return []
         url = f"{FIRESTORE_BASE_URL}/usuarios?pageSize=500"
@@ -207,13 +201,17 @@ class FirebaseCloudSync:
                 return None
             f = resp.json().get("fields", {})
             resultado = {}
-            for tipo in ("Picking", "Driver", "Shopper"):
+            for tipo in ("Picking", "Driver", "Shopper", "Kilometro"):
                 if f"{tipo}_base" in f and f"{tipo}_unidad" in f:
                     resultado[tipo] = {
                         "base": float(f[f"{tipo}_base"].get("doubleValue", 0)),
                         "unidad": float(f[f"{tipo}_unidad"].get("doubleValue", 0)),
                     }
-            return resultado if len(resultado) == 3 else None
+            if all(k in resultado for k in ("Picking", "Driver", "Shopper")):
+                if "Kilometro" not in resultado:
+                    resultado["Kilometro"] = {"base": 117.0, "unidad": 117.0}
+                return resultado
+            return None
         except Exception:
             return None
 
@@ -231,6 +229,7 @@ class FirebaseCloudSync:
                 "skus": {"integerValue": str(int(pedido["skus"]))},
                 "articulos": {"integerValue": str(int(pedido["articulos"]))},
                 "ingreso": {"doubleValue": float(pedido["ingreso"])},
+                "km_recorridos": {"doubleValue": float(pedido.get("km_recorridos", 0.0) or 0.0)},
             }
         }
         try:
@@ -271,6 +270,7 @@ class FirebaseCloudSync:
                     "skus": int(f.get("skus", {}).get("integerValue", 0)),
                     "articulos": int(f.get("articulos", {}).get("integerValue", 0)),
                     "ingreso": float(f.get("ingreso", {}).get("doubleValue", 0.0)),
+                    "km_recorridos": float(f.get("km_recorridos", {}).get("doubleValue", 0.0)),
                 })
             return resultado
         except Exception:

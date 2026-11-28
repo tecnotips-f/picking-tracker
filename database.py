@@ -5,7 +5,12 @@ from datetime import datetime, timedelta
 
 from seguridad import (normalizar_rut, validar_rut, validar_id_boosmap, hash_clave,
                        carpetas_de_datos, carpeta_destino)
-from calculator import TARIFAS_POR_DEFECTO
+from calculator import (
+    TARIFAS_POR_DEFECTO,
+    TARIFA_KM_IDA_DEFECTO,
+    TARIFA_KM_VUELTA_DEFECTO,
+    calcular_ingreso,
+)
 import math
 
 MAX_INTENTOS = 5          # intentos fallidos antes de bloquear
@@ -34,15 +39,13 @@ def _contenido(ruta):
 
 
 def elegir_base(nombre=NOMBRE_BD):
-    """Usa la base que ya existe (la de `flet run`, la de la carpeta del código o la de Flet en el móvil).
-    Si hay varias, la que tenga más datos; si no hay ninguna, se crea en la carpeta de datos de Flet
-    (o junto al código cuando se ejecuta desde la consola)."""
+    """Usa la base que ya existe (la de `flet run`, la de la carpeta del código o la de Flet en el móvil)."""
     existentes = [c / nombre for c in carpetas_de_datos() if (c / nombre).is_file()]
     if not existentes:
         destino = carpeta_destino()
         destino.mkdir(parents=True, exist_ok=True)
         return str(destino / nombre)
-    return str(max(existentes, key=_contenido))   # en empate gana la de mayor prioridad
+    return str(max(existentes, key=_contenido))
 
 
 class DatabaseManager:
@@ -88,16 +91,19 @@ class DatabaseManager:
                     articulos INTEGER,
                     ingreso REAL,
                     usuario_id INTEGER,
-                    sincronizado INTEGER NOT NULL DEFAULT 0
+                    sincronizado INTEGER NOT NULL DEFAULT 0,
+                    km_recorridos REAL NOT NULL DEFAULT 0
                 )
             """)
-            # Migración: bases anteriores no tienen usuario_id ni sincronizado
+            # Migraciones seguras para bases existentes
             columnas = [fila[1] for fila in conn.execute("PRAGMA table_info(pedidos)")]
             if "usuario_id" not in columnas:
                 conn.execute("ALTER TABLE pedidos ADD COLUMN usuario_id INTEGER")
             if "sincronizado" not in columnas:
                 conn.execute("ALTER TABLE pedidos ADD COLUMN sincronizado INTEGER NOT NULL DEFAULT 0")
-            try:   # el ID Boosmap (clave) no puede repetirse; las bases antiguas no lo exigían
+            if "km_recorridos" not in columnas:
+                conn.execute("ALTER TABLE pedidos ADD COLUMN km_recorridos REAL NOT NULL DEFAULT 0")
+            try:
                 conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_usuarios_clave ON usuarios(clave_hash)")
             except sqlite3.IntegrityError:
                 pass
@@ -117,14 +123,16 @@ class DatabaseManager:
                     unidad REAL NOT NULL
                 )
             """)
-            for tipo, t in TARIFAS_POR_DEFECTO.items():   # solo siembra las que faltan; no pisa lo editado
+            for tipo, t in TARIFAS_POR_DEFECTO.items():
                 conn.execute("INSERT OR IGNORE INTO tarifas (tipo, base, unidad) VALUES (?, ?, ?)",
                              (tipo, t["base"], t["unidad"]))
+            conn.execute(
+                "INSERT OR IGNORE INTO tarifas (tipo, base, unidad) VALUES ('Kilometro', ?, ?)",
+                (TARIFA_KM_IDA_DEFECTO, TARIFA_KM_VUELTA_DEFECTO),
+            )
             conn.commit()
 
     def _admin_desde_entorno(self):
-        """Opcional: si existen PICKING_ADMIN_RUT y PICKING_ADMIN_CLAVE (variables de entorno del servidor),
-        asegura que ese administrador exista y esté activo. Sustituye a las claves escritas en el código."""
         rut = os.environ.get("PICKING_ADMIN_RUT")
         clave = os.environ.get("PICKING_ADMIN_CLAVE")
         if rut and clave:
@@ -155,7 +163,6 @@ class DatabaseManager:
             return self._usuario(fila)
 
     def registrar_usuario(self, rut, nombre, correo, id_boosmap):
-        """Crea una cuenta INACTIVA (pendiente). El administrador debe activarla."""
         rut = normalizar_rut(rut)
         nombre = (nombre or "").strip()
         correo = (correo or "").strip() or None
@@ -178,7 +185,6 @@ class DatabaseManager:
         return True, "Solicitud enviada. Tu cuenta quedará disponible cuando el administrador la active."
 
     def crear_admin(self, rut, nombre, correo, clave):
-        """Crea (o promueve) al administrador y le asigna los pedidos antiguos sin usuario."""
         rut = normalizar_rut(rut)
         if not validar_rut(rut):
             return False, "RUT inválido."
@@ -208,7 +214,6 @@ class DatabaseManager:
         return True, f"Administrador listo. Pedidos antiguos asignados: {huerfanos}."
 
     def sincronizar_usuario_nube(self, rut, nombre, correo, clave_plana=None, rol="usuario", activo=False):
-        """Crea o actualiza en SQLite local un usuario recibido desde Firebase."""
         rut = normalizar_rut(rut)
         if not validar_rut(rut):
             return None
@@ -240,7 +245,6 @@ class DatabaseManager:
         return self.obtener_usuario_por_rut(rut)
 
     def autenticar(self, rut, clave):
-        """Devuelve (estado, dato): 'ok' + usuario | 'credenciales' | 'inactivo' | 'bloqueado' + minutos."""
         rut = normalizar_rut(rut)
         if not validar_rut(rut) or not clave:
             return "credenciales", None
@@ -257,7 +261,7 @@ class DatabaseManager:
             fila = conn.execute(
                 "SELECT id, rut, nombre, correo, rol, activo, clave_hash FROM usuarios WHERE rut = ?", (rut,)
             ).fetchone()
-            hash_ingresado = hash_clave(clave)   # siempre se calcula (tiempo parejo exista o no el RUT)
+            hash_ingresado = hash_clave(clave)
             correcto = fila is not None and hmac.compare_digest(fila[6], hash_ingresado)
 
             if not correcto:
@@ -296,7 +300,6 @@ class DatabaseManager:
             return [self._usuario(f) for f in filas]
 
     def cambiar_estado(self, solicitante_id, usuario_id, activo):
-        """Activa/desactiva a un usuario (los administradores no se pueden desactivar desde la app)."""
         with self.conectar() as conn:
             if not self._es_admin_activo(conn, solicitante_id):
                 return False
@@ -308,7 +311,6 @@ class DatabaseManager:
             return cur.rowcount > 0
 
     def rechazar_usuario(self, solicitante_id, usuario_id):
-        """Elimina una solicitud pendiente (inactiva y sin pedidos). Libera el RUT y el ID."""
         with self.conectar() as conn:
             if not self._es_admin_activo(conn, solicitante_id):
                 return False
@@ -322,8 +324,9 @@ class DatabaseManager:
 
     # ------------------------------------------------------------------ tarifas
     def obtener_tarifas(self):
-        """Tarifas vigentes: {'Picking': {'base': x, 'unidad': y}, ...}"""
+        """Tarifas vigentes: {'Picking': {'base': x, 'unidad': y}, ..., 'Kilometro': {'base': 117, 'unidad': 117}}"""
         tarifas = {t: dict(v) for t, v in TARIFAS_POR_DEFECTO.items()}
+        tarifas["Kilometro"] = {"base": TARIFA_KM_IDA_DEFECTO, "unidad": TARIFA_KM_VUELTA_DEFECTO}
         with self.conectar() as conn:
             for tipo, base, unidad in conn.execute("SELECT tipo, base, unidad FROM tarifas"):
                 if tipo in tarifas:
@@ -331,11 +334,10 @@ class DatabaseManager:
         return tarifas
 
     def guardar_tarifas(self, solicitante_id, nuevas):
-        """Solo un administrador activo puede cambiarlas. `nuevas` = {tipo: {'base': x, 'unidad': y}}.
-        Los pedidos ya guardados conservan su ingreso; el cambio rige para los nuevos y los editados."""
+        permitidos = set(TARIFAS_POR_DEFECTO.keys()) | {"Kilometro"}
         limpias = {}
         for tipo, t in (nuevas or {}).items():
-            if tipo not in TARIFAS_POR_DEFECTO:
+            if tipo not in permitidos:
                 return False, f"Modalidad desconocida: {tipo}."
             try:
                 base, unidad = float(t["base"]), float(t["unidad"])
@@ -361,36 +363,92 @@ class DatabaseManager:
 
     # ------------------------------------------------------------------ pedidos
     def verificar_sg_existente(self, sg, usuario_id):
-        """True si ESE usuario ya registró el SG"""
         with self.conectar() as conn:
             cursor = conn.cursor()
             cursor.execute("SELECT COUNT(*) FROM pedidos WHERE sg = ? AND usuario_id = ?", (sg, usuario_id))
             return cursor.fetchone()[0] > 0
 
-    def insertar_pedido(self, fecha, sg, tipo, skus, articulos, ingreso, usuario_id, sincronizado=0):
+    def insertar_pedido(self, fecha, sg, tipo, skus, articulos, ingreso, usuario_id, sincronizado=0, km_recorridos=0.0):
+        tipo_cap = str(tipo).strip().capitalize()
+        km_val = 0.0 if tipo_cap == "Picking" else float(km_recorridos or 0.0)
         with self.conectar() as conn:
             cur = conn.execute("""
-                INSERT INTO pedidos (fecha, sg, tipo, skus, articulos, ingreso, usuario_id, sincronizado)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """, (fecha, sg, tipo, skus, articulos, ingreso, usuario_id, sincronizado))
+                INSERT INTO pedidos (fecha, sg, tipo, skus, articulos, ingreso, usuario_id, sincronizado, km_recorridos)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (fecha, sg, tipo, skus, articulos, ingreso, usuario_id, sincronizado, km_val))
             conn.commit()
             return cur.lastrowid
 
-    def actualizar_pedido(self, pedido_id, usuario_id, fecha, sg, tipo, skus, articulos, ingreso):
-        """Actualiza un pedido existente asegurando que pertenezca al usuario y lo marca pendiente de sync"""
+    def actualizar_pedido(self, pedido_id, usuario_id, fecha, sg, tipo, skus, articulos, ingreso, km_recorridos=0.0):
+        tipo_cap = str(tipo).strip().capitalize()
+        km_val = 0.0 if tipo_cap == "Picking" else float(km_recorridos or 0.0)
         with self.conectar() as conn:
             conn.execute("""
                 UPDATE pedidos
-                SET fecha = ?, sg = ?, tipo = ?, skus = ?, articulos = ?, ingreso = ?, sincronizado = 0
+                SET fecha = ?, sg = ?, tipo = ?, skus = ?, articulos = ?, ingreso = ?, km_recorridos = ?, sincronizado = 0
                 WHERE id = ? AND usuario_id = ?
-            """, (fecha, sg, tipo, skus, articulos, ingreso, pedido_id, usuario_id))
+            """, (fecha, sg, tipo, skus, articulos, ingreso, km_val, pedido_id, usuario_id))
             conn.commit()
+
+    def asignar_km_a_sg(self, usuario_id, sg, km_recorridos, tarifas=None):
+        """Aplica el adicional de kilómetros (ida + vuelta) únicamente al SG indicado si es Driver o Shopper."""
+        sg_limpio = str(sg or "").strip()
+        if not sg_limpio:
+            return False, "Debes indicar un número de SG válido."
+        km_val = round(max(0.0, float(km_recorridos or 0.0)), 2)
+        if km_val <= 0:
+            return False, "La distancia calculada debe ser mayor a 0 km."
+
+        tarifas_vig = tarifas or self.obtener_tarifas()
+        km_cfg = tarifas_vig.get("Kilometro", {"base": TARIFA_KM_IDA_DEFECTO, "unidad": TARIFA_KM_VUELTA_DEFECTO})
+
+        with self.conectar() as conn:
+            fila = conn.execute("""
+                SELECT id, tipo, skus, articulos
+                FROM pedidos WHERE sg = ? AND usuario_id = ?
+            """, (sg_limpio, usuario_id)).fetchone()
+
+            if not fila:
+                return False, f"No se encontró el SG '{sg_limpio}' en tus pedidos."
+
+            p_id, tipo, skus, articulos = fila
+            tipo_cap = str(tipo).strip().capitalize()
+            if tipo_cap == "Picking":
+                return False, f"El SG '{sg_limpio}' es modalidad Picking y no aplica adicional por kilómetros."
+
+            nuevo_ingreso = calcular_ingreso(
+                tipo_cap,
+                int(skus or 0),
+                int(articulos or 0),
+                tarifas=tarifas_vig,
+                km_recorridos=km_val,
+                tarifa_km_ida=float(km_cfg.get("base", TARIFA_KM_IDA_DEFECTO)),
+                tarifa_km_vuelta=float(km_cfg.get("unidad", TARIFA_KM_VUELTA_DEFECTO)),
+            )
+            conn.execute("""
+                UPDATE pedidos
+                SET km_recorridos = ?, ingreso = ?, sincronizado = 0
+                WHERE id = ? AND usuario_id = ?
+            """, (km_val, nuevo_ingreso, p_id, usuario_id))
+            conn.commit()
+            return True, f"SG {sg_limpio} actualizado: {km_val} km asignados (Nuevo total: $ {nuevo_ingreso:,.0f}).".replace(",", ".")
+
+    def obtener_pedidos_despacho_recientes(self, usuario_id, limite=40):
+        """Lista pedidos Driver/Shopper recientes del usuario para seleccionarlos rápido en Despacho."""
+        with self.conectar() as conn:
+            return conn.execute("""
+                SELECT id, fecha, sg, tipo, skus, articulos, ingreso, COALESCE(km_recorridos, 0)
+                FROM pedidos
+                WHERE usuario_id = ? AND LOWER(tipo) IN ('driver', 'shopper')
+                ORDER BY fecha DESC, id DESC
+                LIMIT ?
+            """, (usuario_id, limite)).fetchall()
 
     def obtener_pedidos_por_fecha(self, fecha, usuario_id):
         with self.conectar() as conn:
             cursor = conn.cursor()
             cursor.execute("""
-                SELECT id, sg, tipo, skus, articulos, ingreso
+                SELECT id, sg, tipo, skus, articulos, ingreso, COALESCE(km_recorridos, 0)
                 FROM pedidos WHERE fecha = ? AND usuario_id = ? ORDER BY id DESC
             """, (fecha, usuario_id))
             return cursor.fetchall()
@@ -400,62 +458,60 @@ class DatabaseManager:
         with self.conectar() as conn:
             cursor = conn.cursor()
             cursor.execute("""
-                SELECT id, fecha, sg, tipo, skus, articulos, ingreso
+                SELECT id, fecha, sg, tipo, skus, articulos, ingreso, COALESCE(km_recorridos, 0)
                 FROM pedidos WHERE fecha BETWEEN ? AND ? AND usuario_id = ?
                 ORDER BY fecha DESC, id DESC
             """, (fecha_desde, fecha_hasta, usuario_id))
             return cursor.fetchall()
 
     def eliminar_pedido(self, pedido_id, usuario_id):
-        """Solo elimina si el pedido pertenece al usuario"""
         with self.conectar() as conn:
             conn.execute("DELETE FROM pedidos WHERE id = ? AND usuario_id = ?", (pedido_id, usuario_id))
             conn.commit()
 
     # ---------------------------------------------------- sincronización con Firebase
     def obtener_pendientes_sync(self, usuario_id):
-        """Devuelve los pedidos del usuario que aún no se han subido a Cloud Firestore."""
         with self.conectar() as conn:
             filas = conn.execute("""
-                SELECT id, fecha, sg, tipo, skus, articulos, ingreso
+                SELECT id, fecha, sg, tipo, skus, articulos, ingreso, COALESCE(km_recorridos, 0)
                 FROM pedidos WHERE usuario_id = ? AND sincronizado = 0
                 ORDER BY id ASC
             """, (usuario_id,)).fetchall()
             return [
                 {"id": f[0], "fecha": f[1], "sg": f[2], "tipo": f[3],
-                 "skus": f[4], "articulos": f[5], "ingreso": f[6]}
+                 "skus": f[4], "articulos": f[5], "ingreso": f[6], "km_recorridos": float(f[7] or 0.0)}
                 for f in filas
             ]
 
     def marcar_sincronizado(self, pedido_id):
-        """Marca un pedido como respaldado en la nube."""
         with self.conectar() as conn:
             conn.execute("UPDATE pedidos SET sincronizado = 1 WHERE id = ?", (pedido_id,))
             conn.commit()
 
     def importar_desde_nube(self, usuario_id, lista_pedidos):
-        """Inserta en SQLite local los pedidos descargados de Firebase que no existan localmente."""
         importados = 0
         with self.conectar() as conn:
             for p in lista_pedidos:
                 sg = str(p.get("sg") or "").strip()
                 if not sg:
                     continue
+                km_nube = float(p.get("km_recorridos", 0.0) or 0.0)
+                if str(p.get("tipo", "")).strip().capitalize() == "Picking":
+                    km_nube = 0.0
                 existe = conn.execute(
                     "SELECT 1 FROM pedidos WHERE sg = ? AND usuario_id = ?", (sg, usuario_id)
                 ).fetchone()
                 if not existe:
                     conn.execute("""
-                        INSERT INTO pedidos (fecha, sg, tipo, skus, articulos, ingreso, usuario_id, sincronizado)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, 1)
-                    """, (p["fecha"], sg, p["tipo"], p["skus"], p["articulos"], p["ingreso"], usuario_id))
+                        INSERT INTO pedidos (fecha, sg, tipo, skus, articulos, ingreso, usuario_id, sincronizado, km_recorridos)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+                    """, (p["fecha"], sg, p["tipo"], p["skus"], p["articulos"], p["ingreso"], usuario_id, km_nube))
                     importados += 1
             conn.commit()
         return importados
 
     # ---------------------------------------------------- sesión persistente local
     def guardar_sesion_local(self, rut, clave):
-        """Guarda las credenciales activas en SQLite local para mantener la sesión abierta en Android."""
         rut = normalizar_rut(rut)
         if not rut or not clave:
             return
@@ -467,7 +523,6 @@ class DatabaseManager:
             conn.commit()
 
     def obtener_sesion_local(self):
-        """Recupera la sesión persistente guardada en SQLite local (o None si se cerró sesión)."""
         with self.conectar() as conn:
             fila = conn.execute("SELECT rut, clave FROM sesion_local WHERE id = 1").fetchone()
             if fila:
@@ -475,7 +530,6 @@ class DatabaseManager:
             return None
 
     def borrar_sesion_local(self):
-        """Elimina la sesión persistente al cerrar sesión manualmente o al desactivar la cuenta."""
         with self.conectar() as conn:
             conn.execute("DELETE FROM sesion_local WHERE id = 1")
             conn.commit()

@@ -5,6 +5,10 @@ import platform
 import os
 import re
 import io
+import json
+import urllib.parse
+import urllib.request
+import webbrowser
 import asyncio
 
 try:
@@ -28,7 +32,7 @@ try:
 except ImportError:
     decodificar_code128 = None
 
-from calculator import calcular_ingreso
+from calculator import calcular_ingreso, TARIFA_KM_IDA_DEFECTO, TARIFA_KM_VUELTA_DEFECTO
 from database import DatabaseManager
 from firebase_sync import FirebaseCloudSync
 from pdf_report import generar_pdf_consulta
@@ -54,6 +58,49 @@ def _decodificar_frame(frame):
         return None
     if decodificar_code128 is not None:
         return decodificar_code128(frame)
+    return None
+
+
+def _obtener_ubicacion_actual_ip():
+    try:
+        req = urllib.request.Request("http://ip-api.com/json/", headers={"User-Agent": "ControlPicking/1.0"})
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            if data.get("status") == "success":
+                return float(data["lat"]), float(data["lon"]), data.get("city", "Ubicación actual")
+    except Exception:
+        pass
+    return -33.4489, -70.6693, "Ubicación base"
+
+
+def _geocodificar_direccion(direccion):
+    q = urllib.parse.quote(direccion.strip())
+    url = f"https://nominatim.openstreetmap.org/search?q={q}&format=json&limit=1"
+    req = urllib.request.Request(url, headers={"User-Agent": "ControlPickingApp/1.0"})
+    with urllib.request.urlopen(req, timeout=8) as resp:
+        resultados = json.loads(resp.read().decode("utf-8"))
+        if not resultados:
+            return None
+        return float(resultados[0]["lat"]), float(resultados[0]["lon"]), resultados[0].get("display_name", direccion)
+
+
+def _descargar_mosaico_base64(lat_dst, lon_dst, zoom=15):
+    return ""
+
+
+def _calcular_mejor_ruta_osrm(lat_ori, lon_ori, lat_dst, lon_dst):
+    url = (
+        f"https://router.project-osrm.org/route/v1/driving/"
+        f"{lon_ori},{lat_ori};{lon_dst},{lat_dst}?overview=false"
+    )
+    req = urllib.request.Request(url, headers={"User-Agent": "ControlPickingApp/1.0"})
+    with urllib.request.urlopen(req, timeout=8) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+        if data.get("code") == "Ok" and data.get("routes"):
+            ruta = data["routes"][0]
+            km = round(float(ruta["distance"]) / 1000.0, 2)
+            mins = max(1, int(round(float(ruta["duration"]) / 60.0)))
+            return km, mins
     return None
 
 
@@ -384,34 +431,46 @@ def main(page: ft.Page):
             "sincronizando": False,
             "vista": "inicio",
             "registros": [],
-            "periodo_texto": ""
+            "periodo_texto": "",
+            "ruta_actual_km": 0.0,
+            "ruta_url_maps": "",
+            "ruta_sg_sel": "",
         }
         tarifas = {"vigentes": db.obtener_tarifas()}
 
-        # ---- Botón / Indicador de estado de Firebase ----
-        btn_sync = ft.Button(
-            content="☁️ Nube",
-            bgcolor="#546e7a",
-            color="white",
-            height=40,
-            tooltip="Sincronizar registros con Firebase (cpicking)",
+        # ---- Indicador minimalista de nube (Rojo / Naranja / Verde) ----
+        icono_nube = ft.Icon(ft.Icons.CLOUD_DONE, color="white", size=18)
+        txt_pend_badge = ft.Text("", color="white", size=11, weight=ft.FontWeight.BOLD, visible=False)
+        btn_sync = ft.Container(
+            content=ft.Row([icono_nube, txt_pend_badge], spacing=3, tight=True),
+            bgcolor="#c62828",
+            padding=ft.Padding.symmetric(horizontal=9, vertical=6),
+            border_radius=16,
+            ink=True,
+            tooltip="Estado de sincronización (toca para sincronizar)",
             on_click=lambda e: lanzar_sincronizacion(descargar=True, avisar=True),
         )
 
         def actualizar_badge_nube(conectado=None):
             pendientes = len(db.obtener_pendientes_sync(uid))
-            if not cloud.configurado:
-                btn_sync.content = "⚠️ Sin API Key"
-                btn_sync.bgcolor = "#e65100"
+            if not cloud.configurado or conectado is False:
+                btn_sync.bgcolor = "#c62828"
+                icono_nube.name = ft.Icons.CLOUD_OFF
+                txt_pend_badge.visible = pendientes > 0
+                txt_pend_badge.value = str(pendientes) if pendientes > 0 else ""
+                btn_sync.tooltip = "No conectado"
             elif pendientes > 0:
-                btn_sync.content = f"⏳ {pendientes} pendiente(s)"
                 btn_sync.bgcolor = "#ef6c00"
-            elif conectado is False:
-                btn_sync.content = "📴 Offline"
-                btn_sync.bgcolor = "#616161"
+                icono_nube.name = ft.Icons.CLOUD_UPLOAD
+                txt_pend_badge.visible = True
+                txt_pend_badge.value = str(pendientes)
+                btn_sync.tooltip = f"{pendientes} por sincronizar"
             else:
-                btn_sync.content = "☁️ Sincronizado"
                 btn_sync.bgcolor = "#2e7d32"
+                icono_nube.name = ft.Icons.CLOUD_DONE
+                txt_pend_badge.visible = False
+                txt_pend_badge.value = ""
+                btn_sync.tooltip = "Sincronizado"
             try:
                 page.update()
             except Exception:
@@ -487,8 +546,19 @@ def main(page: ft.Page):
                 daemon=True,
             ).start()
 
-        def calcular_monto(tipo, skus, arts):
-            return calcular_ingreso(tipo, skus, arts, tarifas["vigentes"])
+        def calcular_monto(tipo, skus, arts, km_recorridos=0.0):
+            km_cfg = tarifas["vigentes"].get(
+                "Kilometro", {"base": TARIFA_KM_IDA_DEFECTO, "unidad": TARIFA_KM_VUELTA_DEFECTO}
+            )
+            return calcular_ingreso(
+                tipo,
+                skus,
+                arts,
+                tarifas=tarifas["vigentes"],
+                km_recorridos=km_recorridos,
+                tarifa_km_ida=float(km_cfg.get("base", TARIFA_KM_IDA_DEFECTO)),
+                tarifa_km_vuelta=float(km_cfg.get("unidad", TARIFA_KM_VUELTA_DEFECTO)),
+            )
 
         def cerrar_sesion(aviso=None):
             camara_activa.clear()
@@ -496,6 +566,7 @@ def main(page: ft.Page):
             cam_estado["cam"] = None
             cam_estado["token"] += 1
             overlay_camara.visible = False
+            overlay_mapa.visible = False
             cloud.id_token = None
             cloud.refresh_token = None
             db.borrar_sesion_local()
@@ -1569,6 +1640,123 @@ def main(page: ft.Page):
         )
 
         # =================================================================
+        #  OVERLAY PANTALLA COMPLETA DE RUTA MAPS (DESPACHO)
+        # =================================================================
+        lbl_mapa_titulo = ft.Text("Ruta de Despacho", size=17, weight=ft.FontWeight.BOLD, color="white")
+        lbl_mapa_km = ft.Text("Distancia: 0.0 km", size=22, weight=ft.FontWeight.BOLD, color="#00e676")
+        lbl_mapa_detalle = ft.Text("", size=13, color="white")
+        lbl_mapa_adicional = ft.Text("", size=14, weight=ft.FontWeight.BOLD, color="#ffeb3b")
+        contenedor_visor_mapa = ft.Container(expand=True, bgcolor="#eceff1", border_radius=12, padding=12)
+
+        async def _abrir_url_async(url):
+            try:
+                if hasattr(ft, "UrlLauncher"):
+                    await ft.UrlLauncher().launch_url(url)
+                    return
+            except Exception:
+                pass
+            try:
+                webbrowser.open(url)
+            except Exception:
+                pass
+
+        def abrir_enlace_externo(url):
+            if not url:
+                return
+            try:
+                page.run_task(_abrir_url_async, url)
+            except Exception:
+                webbrowser.open(url)
+
+        def cerrar_overlay_mapa(e=None):
+            overlay_mapa.visible = False
+            page.update()
+
+        def aplicar_ruta_al_sg(e=None):
+            if not sesion_activa():
+                return
+            sg_obj = estado.get("ruta_sg_sel", "").strip()
+            km_obj = float(estado.get("ruta_actual_km", 0.0))
+            if not sg_obj:
+                mostrar_alerta("Selecciona o escribe un SG válido para aplicar los kilómetros.", True)
+                return
+            ok, msg = db.asignar_km_a_sg(uid, sg_obj, km_obj, tarifas["vigentes"])
+            if ok:
+                overlay_mapa.visible = False
+                actualizar_vista_diaria()
+                actualizar_badge_nube()
+                cargar_sgs_despacho()
+                lanzar_sincronizacion()
+                mostrar_alerta(msg, False, 4000)
+            else:
+                mostrar_alerta(msg, True, 3500)
+
+        overlay_mapa = ft.Container(
+            visible=False,
+            expand=True,
+            bgcolor="#102027",
+            left=0,
+            top=0,
+            right=0,
+            bottom=0,
+            padding=12,
+            content=ft.Column(
+                [
+                    ft.Container(
+                        bgcolor="#1a237e",
+                        padding=12,
+                        border_radius=12,
+                        content=ft.Column(
+                            [
+                                ft.Row(
+                                    [
+                                        lbl_mapa_titulo,
+                                        ft.Button(
+                                            content="✖ CERRAR",
+                                            bgcolor="#c62828",
+                                            color="white",
+                                            height=38,
+                                            on_click=cerrar_overlay_mapa,
+                                        ),
+                                    ],
+                                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                                ),
+                                lbl_mapa_km,
+                                lbl_mapa_detalle,
+                                lbl_mapa_adicional,
+                                ft.Row(
+                                    [
+                                        ft.Button(
+                                            content="✅ GUARDAR KM EN BD",
+                                            bgcolor="#2e7d32",
+                                            color="white",
+                                            height=44,
+                                            on_click=aplicar_ruta_al_sg,
+                                        ),
+                                        ft.Button(
+                                            content="🗺️ ABRIR GOOGLE MAPS",
+                                            bgcolor="#0277bd",
+                                            color="white",
+                                            height=44,
+                                            on_click=lambda e: abrir_enlace_externo(estado["ruta_url_maps"]),
+                                        ),
+                                    ],
+                                    spacing=10,
+                                    wrap=True,
+                                ),
+                            ],
+                            spacing=6,
+                        ),
+                    ),
+                    contenedor_visor_mapa,
+                ],
+                expand=True,
+                spacing=8,
+            ),
+        )
+        page.overlay.append(overlay_mapa)
+
+        # =================================================================
         #  GESTIÓN DE PEDIDOS Y CONSULTAS
         # =================================================================
         def obtener_valores_numericos():
@@ -1581,7 +1769,7 @@ def main(page: ft.Page):
 
         def actualizar_vista_previa_monto():
             skus, arts = obtener_valores_numericos()
-            monto = calcular_monto(rg_tipo.value, skus, arts)
+            monto = calcular_monto(rg_tipo.value, skus, arts, km_recorridos=0.0)
             lbl_estimado.value = f"Ingreso estimado del pedido: $ {monto:,.0f}".replace(",", ".")
             try:
                 page.update()
@@ -1595,7 +1783,7 @@ def main(page: ft.Page):
             actualizar_vista_diaria()
             lanzar_sincronizacion(eliminar_sg=sg_valor)
 
-        def abrir_dialogo_editar(p_id, fecha_actual_reg, sg_actual, tipo_actual, skus_actual, arts_actual):
+        def abrir_dialogo_editar(p_id, fecha_actual_reg, sg_actual, tipo_actual, skus_actual, arts_actual, km_actual=0.0):
             if not sesion_activa():
                 return
 
@@ -1629,6 +1817,12 @@ def main(page: ft.Page):
                 keyboard_type=ft.KeyboardType.NUMBER,
                 width=300
             )
+            txt_edit_km = ft.TextField(
+                label="Km recorridos (Driver/Shopper)",
+                value=f"{float(km_actual or 0.0):g}",
+                keyboard_type=ft.KeyboardType.NUMBER,
+                width=300
+            )
 
             def cerrar_dialogo(e=None):
                 try:
@@ -1644,6 +1838,7 @@ def main(page: ft.Page):
                     nuevo_tipo = dd_edit_tipo.value or tipo_normalizado
                     nuevos_skus = int((txt_edit_skus.value or "0").strip())
                     nuevos_arts = int((txt_edit_arts.value or "0").strip())
+                    nuevos_km = float((txt_edit_km.value or "0").strip().replace(",", "."))
 
                     if not nueva_fecha or not nuevo_sg:
                         mostrar_alerta("La fecha y el SG no pueden estar vacíos.", True)
@@ -1655,13 +1850,15 @@ def main(page: ft.Page):
                         mostrar_alerta("Fecha inválida. Usa el formato AAAA-MM-DD.", True)
                         return
 
-                    if nuevos_skus < 0 or nuevos_arts < 0:
-                        mostrar_alerta("SKUs y Artículos no pueden ser negativos.", True)
+                    if nuevos_skus < 0 or nuevos_arts < 0 or nuevos_km < 0:
+                        mostrar_alerta("Los valores numéricos no pueden ser negativos.", True)
                         return
 
-                    if nuevo_tipo == "Picking" and nuevos_skus <= 0:
-                        mostrar_alerta("Para Picking debes ingresar al menos 1 SKU.", True)
-                        return
+                    if nuevo_tipo == "Picking":
+                        nuevos_km = 0.0
+                        if nuevos_skus <= 0:
+                            mostrar_alerta("Para Picking debes ingresar al menos 1 SKU.", True)
+                            return
 
                     if nuevo_tipo == "Driver" and nuevos_arts <= 0:
                         mostrar_alerta("Para Driver debes ingresar al menos 1 artículo.", True)
@@ -1676,9 +1873,9 @@ def main(page: ft.Page):
                         mostrar_alerta(f"⚠️ El SG '{nuevo_sg}' ya existe en tus registros.", True)
                         return
 
-                    nuevo_ingreso = calcular_monto(nuevo_tipo, nuevos_skus, nuevos_arts)
+                    nuevo_ingreso = calcular_monto(nuevo_tipo, nuevos_skus, nuevos_arts, km_recorridos=nuevos_km)
                     db.actualizar_pedido(
-                        p_id, uid, nueva_fecha, nuevo_sg, nuevo_tipo, nuevos_skus, nuevos_arts, nuevo_ingreso
+                        p_id, uid, nueva_fecha, nuevo_sg, nuevo_tipo, nuevos_skus, nuevos_arts, nuevo_ingreso, nuevos_km
                     )
 
                     cerrar_dialogo()
@@ -1687,7 +1884,7 @@ def main(page: ft.Page):
                     lanzar_sincronizacion(eliminar_sg=sg_anterior if nuevo_sg != sg_anterior else None)
                     mostrar_alerta("Pedido actualizado correctamente.")
                 except ValueError:
-                    mostrar_alerta("Verifica que SKUs y Artículos sean números válidos.", True)
+                    mostrar_alerta("Verifica que SKUs, Artículos y Km sean números válidos.", True)
 
             dlg = ft.AlertDialog(
                 modal=True,
@@ -1698,6 +1895,7 @@ def main(page: ft.Page):
                     dd_edit_tipo,
                     txt_edit_skus,
                     txt_edit_arts,
+                    txt_edit_km,
                 ], tight=True, spacing=10),
                 actions=[
                     ft.TextButton("Cancelar", on_click=cerrar_dialogo),
@@ -1726,7 +1924,9 @@ def main(page: ft.Page):
             lista_pedidos_container.controls.clear()
             total_dinero = 0.0
             filas = []
-            for p_id, fecha, sg, tipo, skus, arts, ingreso in registros:
+            for fila in registros:
+                p_id, fecha, sg, tipo, skus, arts, ingreso = fila[:7]
+                km_reg = float(fila[7]) if len(fila) > 7 else 0.0
                 total_dinero += ingreso
                 filas.append(
                     ft.DataRow(cells=[
@@ -1735,6 +1935,7 @@ def main(page: ft.Page):
                         ft.DataCell(ft.Text(tipo.upper(), size=13)),
                         ft.DataCell(ft.Text(str(skus), size=13)),
                         ft.DataCell(ft.Text(str(arts), size=13)),
+                        ft.DataCell(ft.Text(f"{km_reg:g}" if km_reg > 0 else "-", size=13)),
                         ft.DataCell(ft.Text(fmt_moneda(ingreso), weight=ft.FontWeight.BOLD, size=13, color="green")),
                         ft.DataCell(
                             ft.Row([
@@ -1744,7 +1945,7 @@ def main(page: ft.Page):
                                     padding=4,
                                     border_radius=6,
                                     ink=True,
-                                    on_click=lambda e, pid=p_id, f=fecha, s=sg, t=tipo, sk=skus, ar=arts: abrir_dialogo_editar(pid, f, s, t, sk, ar)
+                                    on_click=lambda e, pid=p_id, f=fecha, s=sg, t=tipo, sk=skus, ar=arts, km=km_reg: abrir_dialogo_editar(pid, f, s, t, sk, ar, km)
                                 ),
                                 ft.Container(
                                     content=ft.Text("🗑️", size=18),
@@ -1772,11 +1973,12 @@ def main(page: ft.Page):
                         ft.DataColumn(ft.Text("Tipo", weight=ft.FontWeight.BOLD)),
                         ft.DataColumn(ft.Text("SKUs", weight=ft.FontWeight.BOLD), numeric=True),
                         ft.DataColumn(ft.Text("Artículos", weight=ft.FontWeight.BOLD), numeric=True),
+                        ft.DataColumn(ft.Text("Km", weight=ft.FontWeight.BOLD), numeric=True),
                         ft.DataColumn(ft.Text("Ingreso", weight=ft.FontWeight.BOLD), numeric=True),
                         ft.DataColumn(ft.Text("Acciones", weight=ft.FontWeight.BOLD)),
                     ],
                     rows=filas,
-                    column_spacing=20,
+                    column_spacing=18,
                     divider_thickness=1,
                 )
                 lista_pedidos_container.controls.append(ft.Row([tabla], scroll=ft.ScrollMode.AUTO))
@@ -1897,21 +2099,248 @@ def main(page: ft.Page):
         def boton_rango(texto, color, accion):
             return ft.Button(content=texto, bgcolor=color, color="white", height=42, on_click=accion)
 
-        panel_admin = ft.Column(visible=False, spacing=10)
-        panel_tarifas = ft.Column(visible=False, spacing=10)
-        btn_usuarios = ft.Button(content="👥 Usuarios", bgcolor="#5c6bc0", color="white", height=40,
-                                 visible=es_admin, on_click=lambda e: alternar_panel_admin())
-        btn_tarifas = ft.Button(content="⚙️ Gestión", bgcolor="#8e24aa", color="white", height=40,
-                                visible=es_admin, on_click=lambda e: alternar_panel_tarifas())
-        btn_consultas = ft.Button(content="🔍 Consultas", bgcolor="#00897b", color="white", height=40,
-                                  on_click=lambda e: ir_a_consultas())
+        # =================================================================
+        #  MÓDULO UNIFICADO DE GESTIÓN (Despacho + Usuarios + Tarifas)
+        # =================================================================
+        panel_gestion = ft.Container(
+            visible=False,
+            bgcolor="#f5f7ff",
+            padding=14,
+            border_radius=12,
+            border=ft.Border.all(1, "#c5cae9"),
+        )
+        subpanel_despacho = ft.Column(visible=True, spacing=10)
+        subpanel_usuarios = ft.Column(visible=False, spacing=10)
+        subpanel_tarifas = ft.Column(visible=False, spacing=10)
+
+        def _al_seleccionar_sg_despacho(e):
+            txt_sg_despacho_manual.value = dd_sg_despacho.value or ""
+            page.update()
+
+        dd_sg_despacho = ft.Dropdown(
+            label="Seleccionar SG (Driver / Shopper)",
+            hint_text="Elige el pedido a despachar...",
+            width=320,
+            on_select=_al_seleccionar_sg_despacho,
+        )
+        txt_sg_despacho_manual = ft.TextField(
+            label="SG asociado",
+            hint_text="Número de SG Driver/Shopper",
+            width=220,
+        )
+        txt_direccion_despacho = ft.TextField(
+            label="Dirección de entrega del pedido",
+            hint_text="Ej: Av. Libertador Bernardo O'Higgins 3400, Estación Central",
+            width=550,
+        )
+
+        def cargar_sgs_despacho():
+            pedidos_ds = db.obtener_pedidos_despacho_recientes(uid)
+            opciones = []
+            for p in pedidos_ds:
+                sg_p = str(p[2])
+                tipo_p = str(p[3]).capitalize()
+                km_p = float(p[7] or 0.0)
+                etq = f"{sg_p} ({tipo_p} - {p[1]})" + (f" [{km_p:g} km]" if km_p > 0 else "")
+                opciones.append(ft.dropdown.Option(key=sg_p, text=etq))
+            dd_sg_despacho.options = opciones
+            if opciones and not txt_sg_despacho_manual.value:
+                dd_sg_despacho.value = opciones[0].key
+                txt_sg_despacho_manual.value = opciones[0].key
+
+        async def _ejecutar_calculo_ruta(sg_sel, destino_txt):
+            try:
+                if es_movil and permiso_camara is not None:
+                    try:
+                        await permiso_camara.request(fph.Permission.LOCATION)
+                    except Exception:
+                        pass
+
+                lat_ori, lon_ori, nombre_ori = await asyncio.to_thread(_obtener_ubicacion_actual_ip)
+                geo = await asyncio.to_thread(_geocodificar_direccion, destino_txt)
+                if not geo:
+                    mostrar_alerta("No se encontró la dirección ingresada. Agrega comuna o ciudad.", True, 3500)
+                    return
+
+                lat_dst, lon_dst, nombre_dst = geo
+                ruta_info = await asyncio.to_thread(_calcular_mejor_ruta_osrm, lat_ori, lon_ori, lat_dst, lon_dst)
+                if not ruta_info:
+                    mostrar_alerta("No se pudo trazar la ruta vial hasta ese destino.", True, 3500)
+                    return
+
+                km_ruta, mins_ruta = ruta_info
+                km_cfg = tarifas["vigentes"].get(
+                    "Kilometro", {"base": TARIFA_KM_IDA_DEFECTO, "unidad": TARIFA_KM_VUELTA_DEFECTO}
+                )
+                tarifa_ida = float(km_cfg.get("base", TARIFA_KM_IDA_DEFECTO))
+                tarifa_vuelta = float(km_cfg.get("unidad", TARIFA_KM_VUELTA_DEFECTO))
+                adicional_clp = km_ruta * (tarifa_ida + tarifa_vuelta)
+
+                url_maps = (
+                    f"https://www.google.com/maps/dir/?api=1"
+                    f"&origin={lat_ori},{lon_ori}&destination={lat_dst},{lon_dst}&travelmode=driving"
+                )
+                mapa_b64 = await asyncio.to_thread(_descargar_mosaico_base64, lat_dst, lon_dst, 15)
+
+                estado["ruta_actual_km"] = km_ruta
+                estado["ruta_url_maps"] = url_maps
+                estado["ruta_sg_sel"] = sg_sel
+
+                lbl_mapa_titulo.value = f"Ruta de Despacho — SG {sg_sel}"
+                lbl_mapa_km.value = f"📏 {km_ruta:g} km por recorrer (~{mins_ruta} min)"
+                lbl_mapa_detalle.value = f"Origen: {nombre_ori}  →  Destino: {nombre_dst[:85]}"
+                lbl_mapa_adicional.value = (
+                    f"Adicional ruta (${tarifa_ida:g} ida + ${tarifa_vuelta:g} vuelta): "
+                    f"+ $ {adicional_clp:,.0f}".replace(",", ".")
+                )
+
+                mapa_widget = (
+                    ft.Stack(
+                        [
+                            ft.Image(src=f"data:image/png;base64,{mapa_b64}", fit=ft.BoxFit.COVER, expand=True),
+                            ft.Container(
+                                alignment=ft.Alignment.CENTER,
+                                content=ft.Icon(ft.Icons.LOCATION_ON, color="#c62828", size=40),
+                            ),
+                        ],
+                        expand=True,
+                    )
+                    if mapa_b64
+                    else ft.Column(
+                        [
+                            ft.Icon(ft.Icons.ROUTE, size=48, color="#1a237e"),
+                            ft.Text(
+                                "Ruta calculada por vías (OSRM) sin servicios externos de mapas.",
+                                size=14,
+                                weight=ft.FontWeight.BOLD,
+                                color="#1a237e",
+                            ),
+                            ft.Text(
+                                "Usa «GUARDAR KM EN BD» para registrar el recargo en el SG "
+                                "o «ABRIR GOOGLE MAPS» para ver el mapa interactivo en tu navegador/app.",
+                                size=13,
+                                color="#37474f",
+                            ),
+                        ],
+                        alignment=ft.MainAxisAlignment.CENTER,
+                        horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                        spacing=8,
+                    )
+                )
+
+                visor_items = [
+                    ft.Row(
+                        [
+                            ft.Icon(ft.Icons.MY_LOCATION, color="#1a237e"),
+                            ft.Text(f"Punto de partida: {lat_ori:.5f}, {lon_ori:.5f}", size=13, weight=ft.FontWeight.BOLD),
+                        ]
+                    ),
+                    ft.Row(
+                        [
+                            ft.Icon(ft.Icons.LOCATION_ON, color="#c62828"),
+                            ft.Text(f"Destino: {lat_dst:.5f}, {lon_dst:.5f}", size=13, weight=ft.FontWeight.BOLD),
+                        ]
+                    ),
+                    ft.Container(
+                        expand=True,
+                        border_radius=10,
+                        clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
+                        bgcolor="#cfd8dc",
+                        alignment=ft.Alignment.CENTER,
+                        content=mapa_widget,
+                    ),
+                    ft.Text(
+                        "Pulsa «GUARDAR KM EN BD» para sumar el kilometraje al pedido, "
+                        "o «ABRIR GOOGLE MAPS» para iniciar la navegación.",
+                        size=13,
+                        color="#37474f",
+                    ),
+                ]
+
+                contenedor_visor_mapa.content = ft.Column(visor_items, expand=True, spacing=8)
+                overlay_mapa.visible = True
+                page.update()
+            except Exception as ex:
+                mostrar_alerta(f"Error al calcular ruta: {ex}", True, 3500)
+
+        def iniciar_despacho_maps(e):
+            if not sesion_activa():
+                return
+            sg_sel = (txt_sg_despacho_manual.value or dd_sg_despacho.value or "").strip()
+            destino_txt = (txt_direccion_despacho.value or "").strip()
+            if not sg_sel:
+                mostrar_alerta("Selecciona o ingresa el número de SG (Driver o Shopper).", True)
+                return
+            if not destino_txt:
+                mostrar_alerta("Ingresa la dirección de destino para trazar la ruta.", True)
+                return
+            mostrar_alerta("Calculando mejor ruta y kilómetros...", False, 2000)
+            page.run_task(_ejecutar_calculo_ruta, sg_sel, destino_txt)
+
+        def renderizar_despacho():
+            cargar_sgs_despacho()
+            subpanel_despacho.controls = [
+                ft.Text("Despacho y Cálculo de Ruta (Driver / Shopper)", size=16, weight=ft.FontWeight.BOLD, color="#1a237e"),
+                ft.Text(
+                    "Los pedidos Picking no aplican recargo por distancia. Para Driver y Shopper se suma "
+                    "$117 ida + $117 vuelta por kilómetro únicamente al SG que ajustes aquí.",
+                    size=12,
+                    color="#555555",
+                ),
+                ft.Row([dd_sg_despacho, txt_sg_despacho_manual], spacing=10),
+                txt_direccion_despacho,
+                ft.Button(
+                    content="🗺️ TRAZAR RUTA EN MAPS (PANTALLA COMPLETA)",
+                    bgcolor="#00897b",
+                    color="white",
+                    height=46,
+                    width=float("inf"),
+                    on_click=iniciar_despacho_maps,
+                ),
+            ]
+
+        tab_despacho_btn = ft.Button(
+            content="🚚 Despacho",
+            bgcolor="#1a237e",
+            color="white",
+            height=38,
+            on_click=lambda e: seleccionar_subpanel_gestion("despacho"),
+        )
+        tab_usuarios_btn = ft.Button(
+            content="👥 Usuarios",
+            bgcolor="#5c6bc0",
+            color="white",
+            height=38,
+            visible=es_admin,
+            on_click=lambda e: seleccionar_subpanel_gestion("usuarios"),
+        )
+        tab_tarifas_btn = ft.Button(
+            content="💲 Tarifas",
+            bgcolor="#8e24aa",
+            color="white",
+            height=38,
+            visible=es_admin,
+            on_click=lambda e: seleccionar_subpanel_gestion("tarifas"),
+        )
+
+        def seleccionar_subpanel_gestion(tab):
+            subpanel_despacho.visible = tab == "despacho"
+            subpanel_usuarios.visible = (tab == "usuarios") and es_admin
+            subpanel_tarifas.visible = (tab == "tarifas") and es_admin
+            if tab == "despacho":
+                renderizar_despacho()
+            elif tab == "usuarios" and es_admin:
+                renderizar_usuarios()
+            elif tab == "tarifas" and es_admin:
+                renderizar_tarifas()
+            page.update()
 
         def cambiar_estado_usuario(usuario_id, activar):
             u_obj = db.obtener_usuario(usuario_id)
             if db.cambiar_estado(uid, usuario_id, activar):
                 if u_obj and cloud.id_token:
                     cloud.guardar_perfil_usuario(u_obj["rut"], u_obj["nombre"], u_obj["correo"], u_obj["rol"], activar)
-                mostrar_alerta("Usuario activado." if activar else "Usuario desactivado.")
+                mostrar_alerta("Usuario activado." if activar else "Usuario suspendido/desactivado.")
             else:
                 mostrar_alerta("No se pudo cambiar el estado.", True)
             renderizar_usuarios()
@@ -1929,7 +2358,7 @@ def main(page: ft.Page):
         def renderizar_usuarios():
             usuarios = db.listar_usuarios(uid)
             pendientes = sum(1 for u in usuarios if not u["activo"])
-            btn_usuarios.content = f"👥 Usuarios ({pendientes})" if pendientes else "👥 Usuarios"
+            tab_usuarios_btn.content = f"👥 Usuarios ({pendientes})" if pendientes else "👥 Usuarios"
 
             filas = []
             for u in usuarios:
@@ -1937,10 +2366,10 @@ def main(page: ft.Page):
                     estado_txt = "👑 Administrador"
                     acciones = []
                 else:
-                    estado_txt = "✅ Activo" if u["activo"] else "⏳ Pendiente / desactivado"
+                    estado_txt = "✅ Activo" if u["activo"] else "⏳ Pendiente / suspendido"
                     acciones = [
                         ft.Button(
-                            content="Desactivar" if u["activo"] else "Activar",
+                            content="Suspender" if u["activo"] else "Aprobar",
                             bgcolor="#c62828" if u["activo"] else "#00897b",
                             color="white", height=32,
                             on_click=lambda e, i=u["id"], a=u["activo"]: cambiar_estado_usuario(i, not a)
@@ -1970,29 +2399,17 @@ def main(page: ft.Page):
                     ft.DataColumn(ft.Text("Acción", weight=ft.FontWeight.BOLD)),
                 ],
                 rows=filas,
-                column_spacing=24,
+                column_spacing=20,
                 divider_thickness=1,
             )
-            panel_admin.controls = [
-                ft.Text("Administración de usuarios", size=18, weight=ft.FontWeight.BOLD),
-                ft.Text("Un usuario desactivado no puede ingresar y su sesión abierta se cierra. "
-                        "Sus datos se conservan y siguen siendo privados.", size=13, color="#666666"),
+            subpanel_usuarios.controls = [
+                ft.Text("Aprobar, rechazar o suspender usuarios", size=16, weight=ft.FontWeight.BOLD, color="#1a237e"),
                 ft.Row([tabla], scroll=ft.ScrollMode.AUTO),
-                ft.Divider(height=10),
             ]
             try:
                 page.update()
             except Exception:
                 pass
-
-        def alternar_panel_admin():
-            if not es_admin or not sesion_activa():
-                return
-            panel_admin.visible = not panel_admin.visible
-            if panel_admin.visible:
-                panel_tarifas.visible = False
-                renderizar_usuarios()
-            page.update()
 
         def renderizar_tarifas():
             actuales = db.obtener_tarifas()
@@ -2000,12 +2417,20 @@ def main(page: ft.Page):
             campos, filas = {}, []
             for tipo in ("Picking", "Driver", "Shopper"):
                 t = actuales[tipo]
-                tf_base = ft.TextField(label=f"{tipo}: base por pedido ($)", value=f"{t['base']:g}",
+                tf_base = ft.TextField(label=f"{tipo}: base ($)", value=f"{t['base']:g}",
                                        keyboard_type=ft.KeyboardType.NUMBER, expand=True)
-                tf_unidad = ft.TextField(label=f"{tipo}: valor {detalle[tipo]} ($)", value=f"{t['unidad']:g}",
+                tf_unidad = ft.TextField(label=f"{tipo}: {detalle[tipo]} ($)", value=f"{t['unidad']:g}",
                                          keyboard_type=ft.KeyboardType.NUMBER, expand=True)
                 campos[tipo] = (tf_base, tf_unidad)
                 filas.append(ft.Row([tf_base, tf_unidad], spacing=10))
+
+            km_t = actuales.get("Kilometro", {"base": TARIFA_KM_IDA_DEFECTO, "unidad": TARIFA_KM_VUELTA_DEFECTO})
+            tf_km_ida = ft.TextField(label="Km Ida ($)", value=f"{km_t['base']:g}",
+                                     keyboard_type=ft.KeyboardType.NUMBER, expand=True)
+            tf_km_vuelta = ft.TextField(label="Km Vuelta ($)", value=f"{km_t['unidad']:g}",
+                                        keyboard_type=ft.KeyboardType.NUMBER, expand=True)
+            campos["Kilometro"] = (tf_km_ida, tf_km_vuelta)
+            filas.append(ft.Row([tf_km_ida, tf_km_vuelta], spacing=10))
 
             def guardar_tarifas(e):
                 if not es_admin or not sesion_activa():
@@ -2027,26 +2452,48 @@ def main(page: ft.Page):
                     actualizar_vista_previa_monto()
                 mostrar_alerta(mensaje, es_error=not ok)
 
-            panel_tarifas.controls = [
-                ft.Text("Tarifas de cálculo", size=18, weight=ft.FontWeight.BOLD),
-                ft.Text("Solo el administrador ve y cambia estos montos. Los pedidos ya guardados conservan el "
-                        "ingreso con que se registraron; los pedidos nuevos y los que se editen usan las tarifas vigentes.",
-                        size=13, color="#666666"),
+            subpanel_tarifas.controls = [
+                ft.Text("Ajuste de tarifas", size=16, weight=ft.FontWeight.BOLD, color="#1a237e"),
                 *filas,
                 ft.Button(content="GUARDAR TARIFAS", bgcolor="#8e24aa", color="white", height=44,
                           on_click=guardar_tarifas),
-                ft.Divider(height=10),
             ]
             page.update()
 
-        def alternar_panel_tarifas():
-            if not es_admin or not sesion_activa():
+        panel_gestion.content = ft.Column(
+            [
+                ft.Row(
+                    [
+                        ft.Row([tab_despacho_btn, tab_usuarios_btn, tab_tarifas_btn], spacing=6, wrap=True),
+                        ft.IconButton(
+                            icon=ft.Icons.CLOSE,
+                            tooltip="Cerrar Gestión",
+                            on_click=lambda e: alternar_panel_gestion(forzar_cerrar=True),
+                        ),
+                    ],
+                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                    wrap=True,
+                ),
+                ft.Divider(height=6),
+                subpanel_despacho,
+                subpanel_usuarios,
+                subpanel_tarifas,
+            ],
+            spacing=10,
+        )
+
+        def alternar_panel_gestion(forzar_cerrar=False):
+            if not sesion_activa():
                 return
-            panel_tarifas.visible = not panel_tarifas.visible
-            if panel_tarifas.visible:
-                panel_admin.visible = False
-                renderizar_tarifas()
-            page.update()
+            if forzar_cerrar:
+                panel_gestion.visible = False
+                page.update()
+                return
+            panel_gestion.visible = not panel_gestion.visible
+            if panel_gestion.visible:
+                seleccionar_subpanel_gestion("despacho")
+            else:
+                page.update()
 
         def guardar_pedido(e):
             if not sesion_activa():
@@ -2078,8 +2525,8 @@ def main(page: ft.Page):
                 mostrar_alerta("Para Shopper debes ingresar al menos 1 unidad (Cant. Artículos).", es_error=True)
                 return
 
-            ingreso = calcular_monto(rg_tipo.value, skus, arts)
-            db.insertar_pedido(fecha_val, sg_val, rg_tipo.value, skus, arts, ingreso, uid, sincronizado=0)
+            ingreso = calcular_monto(rg_tipo.value, skus, arts, km_recorridos=0.0)
+            db.insertar_pedido(fecha_val, sg_val, rg_tipo.value, skus, arts, ingreso, uid, sincronizado=0, km_recorridos=0.0)
 
             txt_sg.value = ""
             txt_skus.value = ""
@@ -2095,8 +2542,7 @@ def main(page: ft.Page):
         def ir_a_consultas():
             if not sesion_activa():
                 return
-            panel_admin.visible = False
-            panel_tarifas.visible = False
+            panel_gestion.visible = False
             estado["vista"] = "consultas"
             estado["rango"] = None
             estado["mostrar"] = False
@@ -2136,31 +2582,67 @@ def main(page: ft.Page):
                             pass
                     else:
                         try:
-                            page.launch_url(f"file://{ruta_pdf}")
+                            abrir_enlace_externo(f"file://{ruta_pdf}")
                         except Exception:
                             pass
             except Exception as ex:
                 mostrar_alerta(f"No se pudo generar el PDF: {ex}", es_error=True, ms=4000)
 
-        encabezado = ft.Row(
+        # ---- Encabezado optimizado para móvil ----
+        btn_gestion = ft.Button(
+            content="⚙️ Gestión",
+            bgcolor="#8e24aa",
+            color="white",
+            height=38,
+            on_click=lambda e: alternar_panel_gestion(),
+        )
+        btn_consultas = ft.Button(
+            content="🔍 Consultas",
+            bgcolor="#00897b",
+            color="white",
+            height=38,
+            on_click=lambda e: ir_a_consultas(),
+        )
+        btn_salir = ft.Button(
+            content="Cerrar sesión",
+            bgcolor="#757575",
+            color="white",
+            height=38,
+            on_click=lambda e: cerrar_sesion(),
+        )
+
+        encabezado = ft.Column(
             [
-                ft.Text(f"👤 {usuario['nombre']}" + ("  (Administrador)" if es_admin else ""),
-                        size=16, weight=ft.FontWeight.BOLD),
                 ft.Row(
                     [
+                        ft.Row(
+                            [
+                                ft.Icon(ft.Icons.PERSON, size=20, color="#1a237e"),
+                                ft.Text(
+                                    f"{usuario['nombre']}" + (" (Admin)" if es_admin else ""),
+                                    size=15,
+                                    weight=ft.FontWeight.BOLD,
+                                    color="#1a237e",
+                                    max_lines=1,
+                                    overflow=ft.TextOverflow.ELLIPSIS,
+                                    expand=True,
+                                ),
+                            ],
+                            spacing=6,
+                            expand=True,
+                        ),
                         btn_sync,
-                        btn_usuarios,
-                        btn_tarifas,
-                        btn_consultas,
-                        ft.Button(content="Cerrar sesión", bgcolor="#757575", color="white", height=40,
-                                  on_click=lambda e: cerrar_sesion()),
                     ],
-                    spacing=8, wrap=True
+                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
+                ft.Row(
+                    [btn_gestion, btn_consultas, btn_salir],
+                    spacing=8,
+                    wrap=True,
                 ),
             ],
-            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-            vertical_alignment=ft.CrossAxisAlignment.CENTER,
-            wrap=True
+            spacing=8,
         )
 
         tarjeta_resumen = ft.Container(
@@ -2242,8 +2724,7 @@ def main(page: ft.Page):
 
         page.add(
             encabezado,
-            panel_admin,
-            panel_tarifas,
+            panel_gestion,
             tarjeta_resumen,
             ft.Divider(height=10, color="transparent"),
             seccion_registro,

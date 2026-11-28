@@ -2,8 +2,13 @@ import flet as ft
 from datetime import datetime, timedelta
 import threading
 import platform
+import os
+import re
+import io
+import asyncio
+
 try:
-    import cv2          # Solo en PC/laptop (webcam). El APK ya no lo incluye: pesa mucho.
+    import cv2          # Solo en PC/laptop (webcam). El APK no lo incluye.
 except ImportError:
     cv2 = None
 try:
@@ -11,10 +16,9 @@ try:
 except ImportError:
     np = None
 try:
-    from PIL import Image     # Decodifica los fotogramas JPEG de la camara en el movil
+    from PIL import Image     # Decodifica fotogramas JPEG de la cámara en el móvil
 except ImportError:
     Image = None
-import io
 try:
     import zxingcpp     # Opcional en PC/laptop
 except ImportError:
@@ -24,14 +28,25 @@ try:
 except ImportError:
     decodificar_code128 = None
 
+from calculator import calcular_ingreso
+from database import DatabaseManager
+from firebase_sync import FirebaseCloudSync
+from pdf_report import generar_pdf_consulta
+from seguridad import normalizar_rut, validar_rut, validar_id_boosmap
+
+try:
+    import flet_camera as fc                      # Cámara del móvil
+    import flet_permission_handler as fph         # Permiso de cámara en Android
+except ImportError:
+    fc = None
+    fph = None
+
+if platform.system() == "Windows":
+    import winsound
+
 
 def _decodificar_frame(frame):
-    """Lee un codigo de barras de un fotograma. Devuelve el texto exacto o None.
-
-    Usa zxing-cpp si esta disponible (laptop); si no (APK), el decodificador propio
-    de Code 128, que solo entrega texto con checksum valido. Nunca devuelve lecturas
-    aproximadas.
-    """
+    """Lee un código de barras de un fotograma en PC/laptop. Devuelve el texto exacto o None."""
     if zxingcpp is not None:
         res = zxingcpp.read_barcodes(frame)
         if res and res[0].text.strip():
@@ -40,24 +55,6 @@ def _decodificar_frame(frame):
     if decodificar_code128 is not None:
         return decodificar_code128(frame)
     return None
-
-
-import os
-import re
-from calculator import calcular_ingreso
-from database import DatabaseManager
-from firebase_sync import FirebaseCloudSync
-from pdf_report import generar_pdf_consulta
-from seguridad import normalizar_rut, validar_rut, validar_id_boosmap
-import asyncio
-try:
-    import flet_camera as fc                      # cámara del móvil
-    import flet_permission_handler as fph         # permiso de cámara en Android
-except ImportError:
-    fc = None
-    fph = None
-if platform.system() == "Windows":
-    import winsound
 
 
 def main(page: ft.Page):
@@ -80,7 +77,7 @@ def main(page: ft.Page):
             page.services.append(permiso_camara)
 
     def senal(ok=True):
-        """Aviso al usuario: pitido en Windows y pulso háptico doble/triple en el móvil."""
+        """Aviso al usuario: pitido en Windows y pulso háptico doble en el móvil."""
         if platform.system() == "Windows":
             try:
                 winsound.Beep(2500, 300) if ok else winsound.Beep(1000, 600)
@@ -109,7 +106,7 @@ def main(page: ft.Page):
                 pass
 
     def mostrar_alerta(mensaje, es_error=False, ms=2500):
-        """Muestra notificaciones visuales (se ocultan solas; 2.5 segundos por defecto)"""
+        """Muestra notificaciones visuales temporizadas."""
         snack = ft.SnackBar(
             content=ft.Text(mensaje, color="white", weight=ft.FontWeight.BOLD),
             bgcolor="red" if es_error else "green",
@@ -214,7 +211,6 @@ def main(page: ft.Page):
             clave_ingresada = (txt_clave.value or "").strip()
             resultado, dato = db.autenticar(rut_ingresado, clave_ingresada)
 
-            # Si no existe en SQLite local del móvil o figura inactivo, verificar contra Firebase
             if resultado in ("credenciales", "inactivo") and cloud.configurado:
                 estado_nube = cloud.autenticar_solo_login(rut_ingresado, clave_ingresada)
                 if estado_nube == "ok":
@@ -382,7 +378,14 @@ def main(page: ft.Page):
         fecha_actual = datetime.now().strftime("%Y-%m-%d")
         primer_dia_mes = datetime.now().replace(day=1).strftime("%Y-%m-%d")
 
-        estado = {"rango": None, "mostrar": True, "sincronizando": False, "vista": "inicio", "registros": [], "periodo_texto": ""}
+        estado = {
+            "rango": None,
+            "mostrar": True,
+            "sincronizando": False,
+            "vista": "inicio",
+            "registros": [],
+            "periodo_texto": ""
+        }
         tarifas = {"vigentes": db.obtener_tarifas()}
 
         # ---- Botón / Indicador de estado de Firebase ----
@@ -434,18 +437,15 @@ def main(page: ft.Page):
                         mostrar_alerta("Sin conexión a Firebase. Los datos siguen a salvo en el teléfono.", True, 3000)
                     return
 
-                # 0. Sincronizar perfil del usuario actual en Firestore
                 cloud.guardar_perfil_usuario(
                     rut_usuario, usuario["nombre"], usuario.get("correo"), usuario["rol"], usuario["activo"]
                 )
 
-                # Descargar tarifas vigentes desde la nube si existen
                 tarifas_nube = cloud.descargar_tarifas()
                 if tarifas_nube:
                     tarifas["vigentes"] = tarifas_nube
                     actualizar_vista_previa_monto()
 
-                # Si es admin, descargar solicitudes y usuarios desde Firestore
                 if es_admin:
                     remotos_u = cloud.listar_todos_usuarios()
                     for u_rem in remotos_u:
@@ -456,11 +456,9 @@ def main(page: ft.Page):
                             )
                     renderizar_usuarios()
 
-                # 1. Si se eliminó un pedido localmente, borrarlo también en Firestore
                 if eliminar_sg:
                     cloud.eliminar_pedido_nube(rut_usuario, eliminar_sg)
 
-                # 2. Subir todos los pendientes locales
                 pendientes = db.obtener_pendientes_sync(uid)
                 subidos = 0
                 for p in pendientes:
@@ -468,7 +466,6 @@ def main(page: ft.Page):
                         db.marcar_sincronizado(p["id"])
                         subidos += 1
 
-                # 3. Descargar respaldo desde Firestore si se solicita
                 importados = 0
                 if descargar:
                     remotos = cloud.descargar_pedidos(rut_usuario)
@@ -565,14 +562,11 @@ def main(page: ft.Page):
             actualizar_vista_previa_monto()
 
         def procesar_texto_escaneado(texto_crudo):
-            """Espera 'SG|SKUs|Cantidad' y reparte cada dato en su campo."""
+            """Procesa 'SG|SKUs|Cantidad' o SG individual y rellena los campos."""
             datos = (texto_crudo or "").strip()
-            # Separadores aceptados: | ; tabulador (algunos lectores cambian el simbolo segun el teclado)
             partes = [p.strip() for p in re.split(r"[|;	]", datos)]
             sg_encontrado = partes[0]
 
-            # Completo (SG|SKUs|Cant, numericos): coloca cada dato en su campo.
-            # Sin separador o incompleto: solo el SG, y SKUs y cantidad quedan en 0.
             skus_detectados = 0
             arts_detectados = 0
             if len(partes) == 3 and partes[1].isdigit() and partes[2].isdigit():
@@ -604,7 +598,10 @@ def main(page: ft.Page):
             except Exception:
                 pass
 
-        TIEMPO_MAX_ESCANEO = 12  # Segundos máximos de escaneo activo antes de cerrar por fallo
+        # =================================================================
+        #  MOTOR DE ESCÁNER ÓPTICO ADAPTATIVO (PAPEL, PLÁSTICO BRILLANTE/MATE)
+        # =================================================================
+        TIEMPO_MAX_ESCANEO = 15
 
         camara_activa = threading.Event()
         hilo_cam = {"t": None}
@@ -668,8 +665,15 @@ def main(page: ft.Page):
                 senal(False)
                 mostrar_alerta(error_camara, es_error=True, ms=3000)
 
-        # ---- Cámara del móvil a PANTALLA COMPLETA (overlay) ----
-        cam_estado = {"cam": None, "activa": False, "procesando": False, "token": 0}
+        cam_estado = {
+            "cam": None,
+            "activa": False,
+            "procesando": False,
+            "token": 0,
+            "ultimo_codigo": None,
+            "ultimo_ts": None,
+            "linterna": False,
+        }
         visor_camara_stack = ft.Stack(expand=True)
         overlay_camara = ft.Container(
             visible=False,
@@ -685,8 +689,42 @@ def main(page: ft.Page):
 
         _detector_qr = cv2.QRCodeDetector() if cv2 is not None else None
 
+        def _normalizar_superficie_fila(fila):
+            """Corrige reflejos especulares de plástico brillante y sombras de papel mate en 1D.
+
+            1. Recorta brillos especulares (percentil 92) para que un destello sobre bolsa plástica
+               no dispare el umbral blanco artificialmente.
+            2. Aplica fondo local deslizante (top-hat / baseline adaptativo) para compensar
+               iluminación desigual o curvas en envases.
+            """
+            n = len(fila)
+            p5 = float(np.percentile(fila, 5))
+            p92 = float(np.percentile(fila, 92))
+            if p92 - p5 < 34.0:
+                return None
+
+            # Recorte anti-reflejo (glare suppression)
+            f_clip = np.clip(fila, p5, p92)
+
+            # Línea base local (ventana ~1/7 del ancho) para compensar sombras y reflejos laterales
+            win = max(29, (n // 7) | 1)
+            pad = win // 2
+            f_pad = np.pad(f_clip, pad, mode="edge")
+            windows = np.lib.stride_tricks.as_strided(
+                f_pad, shape=(n, win), strides=(f_pad.strides[0], f_pad.strides[0])
+            )
+            lo = np.min(windows, axis=1)
+            hi = np.max(windows, axis=1)
+            rango = hi - lo
+            if float(np.percentile(rango, 75)) < 28.0:
+                return None
+
+            # Normalización [0..1] por ventana local (invariante a brillo/mate)
+            norm = np.where(rango > 22.0, (f_clip - lo) / np.maximum(rango, 1.0), 1.0)
+            return norm.astype(np.float32)
+
         def _decodificar_qr_puro(gris):
-            """Decodificador omnidireccional de códigos QR (Versiones 1-6, 4 rotaciones) en NumPy puro para Android."""
+            """Decodificador omnidireccional de códigos QR (Versiones 1-6) en NumPy puro."""
             if np is None or gris is None or gris.ndim != 2:
                 return None
 
@@ -695,11 +733,13 @@ def main(page: ft.Page):
                 if min(h, w) < 60:
                     return None
 
-                bajo, alto = np.percentile(img_g, 10), np.percentile(img_g, 90)
-                if alto - bajo < 35:
+                bajo, alto = np.percentile(img_g, 8), np.percentile(img_g, 90)
+                if alto - bajo < 40:
                     return None
+                # Recorte de brillos de plástico antes de umbralizar
+                img_clip = np.clip(img_g, bajo, alto)
                 umbral = (bajo + alto) * 0.5
-                bin_img = img_g < umbral
+                bin_img = img_clip < umbral
 
                 def _buscar_patrones_fila(fila_bool):
                     cambios = np.flatnonzero(fila_bool[1:] != fila_bool[:-1]) + 1
@@ -713,11 +753,11 @@ def main(page: ft.Page):
                             continue
                         r0, r1, r2, r3, r4 = longs[idx:idx + 5]
                         mod = (r0 + r1 + r2 + r3 + r4) / 7.0
-                        if mod < 1.5:
+                        if mod < 1.6:
                             continue
-                        tol = mod * 0.55
+                        tol = mod * 0.50
                         if (abs(r0 - mod) < tol and abs(r1 - mod) < tol and
-                                abs(r2 - 3 * mod) < tol * 1.6 and
+                                abs(r2 - 3 * mod) < tol * 1.5 and
                                 abs(r3 - mod) < tol and abs(r4 - mod) < tol):
                             cx = inicios[idx] + (r0 + r1 + r2 + r3 + r4) / 2.0
                             centros.append((cx, mod))
@@ -730,13 +770,13 @@ def main(page: ft.Page):
                         if 0 <= ix < w:
                             col_ok = False
                             for cy_col, mod_col in _buscar_patrones_fila(bin_img[:, ix]):
-                                if abs(cy_col - y) < mod * 1.5 and abs(mod_col - mod) < mod * 0.5:
+                                if abs(cy_col - y) < mod * 1.4 and abs(mod_col - mod) < mod * 0.45:
                                     candidatos.append((cx, float(cy_col), (mod + mod_col) / 2.0))
                                     col_ok = True
                                     break
-                            if col_ok and len(candidatos) > 110:
+                            if col_ok and len(candidatos) > 100:
                                 break
-                    if len(candidatos) > 110:
+                    if len(candidatos) > 100:
                         break
 
                 if len(candidatos) < 3:
@@ -778,10 +818,10 @@ def main(page: ft.Page):
                             vx2, vy2 = bl[0] - tl[0], bl[1] - tl[1]
                             d1 = (vx1 ** 2 + vy1 ** 2) ** 0.5
                             d2 = (vx2 ** 2 + vy2 ** 2) ** 0.5
-                            if d1 < 20 or d2 < 20:
+                            if d1 < 22 or d2 < 22:
                                 continue
                             cross = vx1 * vy2 - vy1 * vx2
-                            if abs(cross) < d1 * d2 * 0.80:
+                            if abs(cross) < d1 * d2 * 0.82:
                                 continue
                             if cross < 0:
                                 tr, bl = bl, tr
@@ -790,7 +830,7 @@ def main(page: ft.Page):
                             cos_ang = abs(vx1 * vx2 + vy1 * vy2) / (d1 * d2)
                             ratio = abs(d1 - d2) / max(d1, d2)
                             err = cos_ang + ratio
-                            if cos_ang < 0.22 and ratio < 0.22 and err < mejor_err:
+                            if cos_ang < 0.20 and ratio < 0.20 and err < mejor_err:
                                 mejor_err = err
                                 mejor_trio = (tl, tr, bl, d1, d2)
 
@@ -824,7 +864,7 @@ def main(page: ft.Page):
                     (7, 8), (5, 8), (4, 8), (3, 8), (2, 8), (1, 8), (0, 8)
                 ]
                 raw_fmt = 0
-                for idx_b, (fr, fc_idx) in enumerate(fmt_coords):
+                for fr, fc_idx in fmt_coords:
                     raw_fmt = (raw_fmt << 1) | int(matriz[fr, fc_idx])
                 raw_fmt ^= 0x5412
 
@@ -836,7 +876,7 @@ def main(page: ft.Page):
                     return (data5 << 10) | d
 
                 mejor_fmt = None
-                min_dist = 4
+                min_dist = 3
                 for cand5 in range(32):
                     val15 = _bch_format(cand5)
                     dist = bin(val15 ^ raw_fmt).count("1")
@@ -993,7 +1033,7 @@ def main(page: ft.Page):
             return _intentar_qr(np.rot90(gris))
 
         def _decodificar_ean13_puro(gris):
-            """Decodificador EAN-13 / UPC-A / EAN-8 en NumPy puro tolerante a brillos, curvas y tinta."""
+            """Decodificador EAN-13 / UPC-A / EAN-8 adaptativo a papel mate y plástico brillante."""
             if np is None or gris is None or gris.ndim != 2:
                 return None
 
@@ -1019,48 +1059,44 @@ def main(page: ft.Page):
                 if es_izq:
                     cands += [("G", d, p) for d, p in _PAT_G.items()]
                 for par, d, pat in cands:
-                    err = abs(t1 - (pat[0] + pat[1])) + abs(t2 - (pat[1] + pat[2])) + 0.30 * float(np.max(np.abs(norm - pat)))
+                    err = abs(t1 - (pat[0] + pat[1])) + abs(t2 - (pat[1] + pat[2])) + 0.35 * float(np.max(np.abs(norm - pat)))
                     if err < mejor_err:
                         mejor_err, mejor_d, mejor_p = err, d, par
-                if mejor_err > 1.55:
+                if mejor_err > 1.15:
                     return None, None
                 return mejor_d, mejor_p
 
             def _leer_fila_ean(fila):
                 n = len(fila)
-                if n < 90:
+                if n < 110:
                     return None
-                k = np.array([0.2, 0.6, 0.2], dtype=np.float32)
-                f = np.convolve(fila, k, mode="same")
+                norm = _normalizar_superficie_fila(fila)
+                if norm is None:
+                    return None
 
-                win = max(21, n // 12)
-                pad = win // 2
-                f_pad = np.pad(f, pad, mode="edge")
-                windows = np.lib.stride_tricks.as_strided(
-                    f_pad, shape=(n, win), strides=(f_pad.strides[0], f_pad.strides[0])
-                )
-                lo = np.min(windows, axis=1)
-                hi = np.max(windows, axis=1)
-                valido_px = (hi - lo) > 16.0
-                bin_f = (valido_px & (f < (lo + hi) * 0.5)).astype(np.uint8)
+                k = np.array([0.2, 0.6, 0.2], dtype=np.float32)
+                f = np.convolve(norm, k, mode="same")
+                bin_f = (f < 0.48).astype(np.uint8)
 
                 cambios = np.flatnonzero(bin_f[1:] != bin_f[:-1]) + 1
                 bordes = np.concatenate(([0], cambios, [n]))
                 longs = np.diff(bordes).astype(np.float32)
                 colores = bin_f[bordes[:-1]]
 
-                # 1. EAN-13 / UPC-A (59 segmentos)
-                for idx in range(len(longs) - 58):
+                # 1. EAN-13 / UPC-A (59 segmentos + quiet zone limpia)
+                for idx in range(1, len(longs) - 59):
                     if colores[idx] != 1:
                         continue
                     runs = longs[idx:idx + 59]
                     u_ini = runs[0:3].mean()
                     u_cen = runs[27:32].mean()
                     u_fin = runs[56:59].mean()
-                    if u_ini < 1.0 or abs(u_ini - u_fin) > u_ini * 0.65 or abs(u_ini - u_cen) > u_ini * 0.65:
+                    if u_ini < 1.2 or abs(u_ini - u_fin) > u_ini * 0.45 or abs(u_ini - u_cen) > u_ini * 0.45:
                         continue
-                    if (np.max(runs[0:3]) > u_ini * 2.1 or np.min(runs[0:3]) < u_ini * 0.30 or
-                            np.max(runs[56:59]) > u_fin * 2.1 or np.min(runs[56:59]) < u_fin * 0.30):
+                    if longs[idx - 1] < u_ini * 4.5 or longs[idx + 59] < u_fin * 4.5:
+                        continue
+                    if (np.max(runs[0:3]) > u_ini * 1.75 or np.min(runs[0:3]) < u_ini * 0.40 or
+                            np.max(runs[56:59]) > u_fin * 1.75 or np.min(runs[56:59]) < u_fin * 0.40):
                         continue
 
                     digitos, paridad, ok = [], [], True
@@ -1093,15 +1129,17 @@ def main(page: ft.Page):
                         cod = "".join(str(x) for x in completo)
                         return cod[1:] if cod.startswith("0") else cod
 
-                # 2. EAN-8 (43 segmentos)
-                for idx in range(len(longs) - 42):
+                # 2. EAN-8 (43 segmentos + quiet zone limpia)
+                for idx in range(1, len(longs) - 43):
                     if colores[idx] != 1:
                         continue
                     runs = longs[idx:idx + 43]
                     u_ini = runs[0:3].mean()
                     u_cen = runs[19:24].mean()
                     u_fin = runs[40:43].mean()
-                    if u_ini < 1.0 or abs(u_ini - u_fin) > u_ini * 0.65 or abs(u_ini - u_cen) > u_ini * 0.65:
+                    if u_ini < 1.2 or abs(u_ini - u_fin) > u_ini * 0.45 or abs(u_ini - u_cen) > u_ini * 0.45:
+                        continue
+                    if longs[idx - 1] < u_ini * 4.5 or longs[idx + 43] < u_fin * 4.5:
                         continue
                     digitos, ok = [], True
                     for d in range(4):
@@ -1127,15 +1165,18 @@ def main(page: ft.Page):
 
             for img_o in (gris, np.rot90(gris)):
                 h = img_o.shape[0]
-                for y in np.linspace(int(h * 0.05), int(h * 0.95), 33, dtype=int):
+                votos_ean = {}
+                for y in np.linspace(int(h * 0.08), int(h * 0.92), 25, dtype=int):
                     y0, y1 = max(0, y - 1), min(h, y + 2)
                     res = _leer_fila_ean(img_o[y0:y1].mean(axis=0))
                     if res:
-                        return res
+                        votos_ean[res] = votos_ean.get(res, 0) + 1
+                        if votos_ean[res] >= 2:
+                            return res
             return None
 
         def _decodificar_stream_o_bytes(evento):
-            """Convierte cualquier evento de flet_camera (JPEG bytes o planos YUV420/BGRA) a array NumPy."""
+            """Convierte eventos de flet_camera (YUV420/BGRA/JPEG) a array NumPy."""
             if np is None or evento is None:
                 return None
 
@@ -1191,8 +1232,8 @@ def main(page: ft.Page):
 
             return None
 
-        def _decodificar_code128_rapido(gris):
-            """Barrido Code 128 denso (39 líneas de 3% a 97%) con confirmación vecina para hojas impresas y móviles."""
+        def _decodificar_code128_adaptativo(gris):
+            """Barrido Code 128 rápido con normalización local anti-reflejo y validación en 3 filas paralelas."""
             if decodificar_code128 is None:
                 return None
             try:
@@ -1202,48 +1243,49 @@ def main(page: ft.Page):
                     h = img_g.shape[0]
                     y0, y1 = max(0, y - 1), min(h, y + 2)
                     fila = img_g[y0:y1].mean(axis=0)
-                    bajo, alto = np.percentile(fila, 5), np.percentile(fila, 95)
-                    if alto - bajo < 26:
+                    norm = _normalizar_superficie_fila(fila)
+                    if norm is None:
                         return None
+
                     for k in (1, 3):
-                        f = _suavizar(fila, k)
-                        for frac in (0.50, 0.42, 0.58):
-                            umbral = bajo + (alto - bajo) * frac
+                        f = _suavizar(norm, k)
+                        for umbral in (0.48, 0.42):
                             for sentido in (f, f[::-1]):
                                 res = _runs_de_fila(sentido, umbral)
                                 if res is None:
                                     continue
                                 txt = _decodificar_runs(res[0], res[1])
-                                if txt:
+                                if txt and len(txt) >= 6:
                                     return txt
                     return None
 
-                def _barrido_confirmado(img_g, n_lineas=39):
+                def _barrido_confirmado(img_g, n_lineas=29):
                     h, w = img_g.shape
-                    if w < 60:
+                    if w < 80:
                         return None
-                    ys = np.linspace(int(h * 0.03), int(h * 0.97), n_lineas, dtype=int)
+                    ys = np.linspace(int(h * 0.06), int(h * 0.94), n_lineas, dtype=int)
                     for y in ys:
                         txt = _leer_fila(img_g, y)
                         if txt:
-                            for dy in (-3, 3, -6, 6):
+                            coincidencias = 1
+                            for dy in (-4, 4, -8, 8):
                                 y2 = y + dy
                                 if 0 <= y2 < h and _leer_fila(img_g, y2) == txt:
-                                    return txt
+                                    coincidencias += 1
+                                    if coincidencias >= 3:
+                                        return txt
                     return None
 
-                # 1. Barrido horizontal (0°) y vertical (90° — sensor Android)
                 for orient in (gris, np.rot90(gris)):
-                    t = _barrido_confirmado(orient, n_lineas=39)
+                    t = _barrido_confirmado(orient, n_lineas=29)
                     if t:
                         return t
 
-                # 2. Compensación de inclinación (-5°, +5°, -10°, +10°)
                 for orient in (gris, np.rot90(gris)):
-                    for ang in (-5, 5, -10, 10):
+                    for ang in (-6, 6):
                         g_rot = _girar(orient, ang)
                         if g_rot is not None:
-                            t = _barrido_confirmado(g_rot, n_lineas=23)
+                            t = _barrido_confirmado(g_rot, n_lineas=17)
                             if t:
                                 return t
             except Exception:
@@ -1255,12 +1297,11 @@ def main(page: ft.Page):
                 return None
             try:
                 h, w = frame.shape[:2]
-                # Zona amplia (90% del alto x 94% del ancho) para facilitar el encuadre rápido en el móvil
-                y1, y2 = int(h * 0.05), int(h * 0.95)
-                x1, x2 = int(w * 0.03), int(w * 0.97)
+                y1, y2 = int(h * 0.06), int(h * 0.94)
+                x1, x2 = int(w * 0.04), int(w * 0.96)
                 recorte = frame[y1:y2, x1:x2]
 
-                # 1. PC / Laptop (zxingcpp + OpenCV)
+                # 1. PC / Laptop
                 if zxingcpp is not None or _detector_qr is not None:
                     for base in (recorte, frame):
                         for rot in (0, -1):
@@ -1274,7 +1315,7 @@ def main(page: ft.Page):
                                     return t_qr.strip()
                     return None
 
-                # 2. Móvil Android: conservar nitidez de barras finas (solo reducir si supera 1080px)
+                # 2. Móvil Android
                 if recorte.ndim == 3:
                     gris = recorte[:, :, :3].mean(axis=2).astype(np.float32)
                 else:
@@ -1283,17 +1324,17 @@ def main(page: ft.Page):
                 if max(gris.shape) > 1080:
                     gris = gris[::2, ::2]
 
-                # 2a. Códigos de barras logísticos Code 128 (SG impreso, pantalla móvil o SG|SKUs|Cant)
-                texto_bar = _decodificar_code128_rapido(gris)
+                # 2a. Códigos Code 128 (SG / SG|SKUs|Cant)
+                texto_bar = _decodificar_code128_adaptativo(gris)
                 if texto_bar:
                     return texto_bar
 
-                # 2b. Códigos QR de bultos (omnidireccional)
+                # 2b. Códigos QR de bultos
                 texto_qr_puro = _decodificar_qr_puro(gris)
                 if texto_qr_puro:
                     return texto_qr_puro
 
-                # 2c. Códigos comerciales de productos EAN-13 / UPC-A / EAN-8
+                # 2c. Códigos comerciales EAN-13 / UPC-A / EAN-8
                 texto_ean = _decodificar_ean13_puro(gris)
                 if texto_ean:
                     return texto_ean
@@ -1304,13 +1345,21 @@ def main(page: ft.Page):
         async def cerrar_camara_movil(mensaje_error=None):
             cam_estado["activa"] = False
             cam_estado["token"] += 1
+            cam_estado["ultimo_codigo"] = None
+            cam_estado["ultimo_ts"] = None
             cam = cam_estado["cam"]
             cam_estado["cam"] = None
             if cam is not None:
                 try:
+                    if cam_estado["linterna"]:
+                        await cam.set_flash_mode(fc.FlashMode.OFF)
+                except Exception:
+                    pass
+                try:
                     await cam.stop_image_stream()
                 except Exception:
                     pass
+            cam_estado["linterna"] = False
             visor_camara_stack.controls.clear()
             overlay_camara.visible = False
             _estado_boton(False)
@@ -1335,7 +1384,17 @@ def main(page: ft.Page):
             finally:
                 cam_estado["procesando"] = False
 
-            if texto and cam_estado["activa"]:
+            if not texto or not cam_estado["activa"]:
+                return
+
+            # Consenso obligatorio de 2 fotogramas consecutivos (< 0.9s) para cero falsos positivos
+            ahora = datetime.now()
+            previo = cam_estado.get("ultimo_codigo")
+            previo_ts = cam_estado.get("ultimo_ts")
+            cam_estado["ultimo_codigo"] = texto
+            cam_estado["ultimo_ts"] = ahora
+
+            if previo == texto and previo_ts is not None and (ahora - previo_ts).total_seconds() <= 0.9:
                 await cerrar_camara_movil()
                 procesar_texto_escaneado(texto)
 
@@ -1361,19 +1420,52 @@ def main(page: ft.Page):
                 on_stream_image=_al_recibir_cuadro,
             )
 
+            async def _alternar_linterna(ev):
+                if cam_estado["cam"] is None:
+                    return
+                try:
+                    nuevo = not cam_estado["linterna"]
+                    await cam_estado["cam"].set_flash_mode(
+                        fc.FlashMode.TORCH if nuevo else fc.FlashMode.OFF
+                    )
+                    cam_estado["linterna"] = nuevo
+                    btn_linterna.content = "🔦 LINTERNA: ON" if nuevo else "🔦 LINTERNA: OFF"
+                    btn_linterna.bgcolor = "#f57c00" if nuevo else "#37474f"
+                    page.update()
+                except Exception:
+                    mostrar_alerta("Linterna no disponible en este equipo.", es_error=True, ms=2000)
+
+            async def _reenfocar(ev):
+                if cam_estado["cam"] is None:
+                    return
+                try:
+                    await cam_estado["cam"].set_focus_mode(fc.FocusMode.AUTO)
+                    await cam_estado["cam"].set_focus_point(ft.Offset(0.5, 0.5))
+                except Exception:
+                    pass
+
+            btn_linterna = ft.Button(
+                content="🔦 LINTERNA: OFF",
+                bgcolor="#37474f",
+                color="white",
+                height=44,
+                on_click=_alternar_linterna,
+            )
+
             guia_enfoque = ft.Container(
                 expand=True,
                 alignment=ft.Alignment(0, 0),
+                on_click=_reenfocar,
                 content=ft.Column(
                     [
                         ft.Container(
-                            padding=ft.Padding.symmetric(horizontal=12, vertical=6),
+                            padding=ft.Padding.symmetric(horizontal=14, vertical=6),
                             border_radius=8,
-                            bgcolor=ft.Colors.with_opacity(0.65, "black"),
+                            bgcolor=ft.Colors.with_opacity(0.70, "black"),
                             content=ft.Text(
-                                "Enfoca el código de barras o QR",
+                                "Enfoca el código (toca el recuadro para reenfocar)",
                                 color="white",
-                                size=15,
+                                size=14,
                                 weight=ft.FontWeight.BOLD,
                             ),
                         ),
@@ -1384,6 +1476,7 @@ def main(page: ft.Page):
                             border=ft.Border.all(3, "#00e676"),
                             border_radius=14,
                         ),
+                        btn_linterna,
                     ],
                     alignment=ft.MainAxisAlignment.CENTER,
                     horizontal_alignment=ft.CrossAxisAlignment.CENTER,
@@ -1424,6 +1517,12 @@ def main(page: ft.Page):
                     enable_audio=False,
                     image_format_group=fc.ImageFormatGroup.YUV420,
                 )
+                try:
+                    await cam.set_focus_mode(fc.FocusMode.AUTO)
+                    await cam.set_exposure_mode(fc.ExposureMode.AUTO)
+                except Exception:
+                    pass
+
                 if not await cam.supports_image_streaming():
                     raise RuntimeError("Este equipo no permite leer fotogramas de la cámara")
 
@@ -1469,6 +1568,9 @@ def main(page: ft.Page):
             on_click=iniciar_escaneo
         )
 
+        # =================================================================
+        #  GESTIÓN DE PEDIDOS Y CONSULTAS
+        # =================================================================
         def obtener_valores_numericos():
             try:
                 skus = int(txt_skus.value) if txt_skus.value else 0
