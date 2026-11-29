@@ -119,7 +119,10 @@ def main(page: ft.Page):
             permiso_camara = fph.PermissionHandler()
             page.services.append(permiso_camara)
 
+<<<<<<< HEAD
     # Contenedor raíz responsivo con SafeArea (evita cortes con barra de estado arriba y barra de gestos abajo)
+=======
+>>>>>>> 5c16095 (Actualiza ficha SG completa y renovacion de token Firebase)
     cuerpo_scroll = ft.Column(
         spacing=10,
         scroll=ft.ScrollMode.ADAPTIVE,
@@ -491,6 +494,16 @@ def main(page: ft.Page):
         }
         tarifas = {"vigentes": db.obtener_tarifas()}
 
+        lbl_nombre_usuario = ft.Text(
+            f"{usuario['nombre']}" + (" (Admin)" if es_admin else ""),
+            size=15,
+            weight=ft.FontWeight.BOLD,
+            color="#1a237e",
+            max_lines=1,
+            overflow=ft.TextOverflow.ELLIPSIS,
+            expand=True,
+        )
+
         # ---- Indicador minimalista de nube (Rojo / Naranja / Verde) ----
         icono_nube = ft.Icon(ft.Icons.CLOUD_DONE, color="white", size=18)
         txt_pend_badge = ft.Text("", color="white", size=11, weight=ft.FontWeight.BOLD, visible=False)
@@ -529,6 +542,41 @@ def main(page: ft.Page):
             except Exception:
                 pass
 
+        def _aplicar_perfil_remoto_si_existe(perfil_rem):
+            if not perfil_rem:
+                return
+            nombre_rem = (perfil_rem.get("nombre") or usuario["nombre"]).strip()
+            correo_rem = (perfil_rem.get("correo") or usuario.get("correo") or "").strip()
+            rol_rem = perfil_rem.get("rol") or usuario["rol"]
+            activo_rem = bool(perfil_rem.get("activo", usuario["activo"]))
+
+            cambio_local = (
+                nombre_rem != usuario["nombre"]
+                or correo_rem != (usuario.get("correo") or "")
+                or rol_rem != usuario["rol"]
+                or activo_rem != bool(usuario["activo"])
+            )
+
+            usuario["nombre"] = nombre_rem
+            usuario["correo"] = correo_rem
+            usuario["rol"] = rol_rem
+            usuario["activo"] = activo_rem
+
+            if cambio_local:
+                db.sincronizar_usuario_nube(
+                    rut_usuario,
+                    nombre_rem,
+                    correo_rem,
+                    clave_plana=clave_sesion or None,
+                    rol=rol_rem,
+                    activo=activo_rem,
+                )
+                lbl_nombre_usuario.value = f"{usuario['nombre']}" + (" (Admin)" if rol_rem == "admin" else "")
+                try:
+                    page.update()
+                except Exception:
+                    pass
+
         def _tarea_sincronizar(descargar=False, avisar=False, eliminar_sg=None):
             if estado["sincronizando"]:
                 return
@@ -549,6 +597,13 @@ def main(page: ft.Page):
                         mostrar_alerta("Sin conexión a Firebase. Los datos siguen a salvo en el teléfono.", True, 3000)
                     return
 
+                perfil_rem = cloud.obtener_perfil_usuario(rut_usuario)
+                if perfil_rem:
+                    _aplicar_perfil_remoto_si_existe(perfil_rem)
+                    if not usuario["activo"]:
+                        cerrar_sesion("Tu cuenta fue desactivada desde la nube.")
+                        return
+
                 cloud.guardar_perfil_usuario(
                     rut_usuario, usuario["nombre"], usuario.get("correo"), usuario["rol"], usuario["activo"]
                 )
@@ -561,7 +616,9 @@ def main(page: ft.Page):
                 if es_admin:
                     remotos_u = cloud.listar_todos_usuarios()
                     for u_rem in remotos_u:
-                        if u_rem["rut"] != rut_usuario:
+                        if u_rem["rut"] == rut_usuario:
+                            _aplicar_perfil_remoto_si_existe(u_rem)
+                        else:
                             db.sincronizar_usuario_nube(
                                 u_rem["rut"], u_rem["nombre"], u_rem["correo"],
                                 rol=u_rem["rol"], activo=u_rem["activo"]
@@ -725,7 +782,7 @@ def main(page: ft.Page):
                 pass
 
         # =================================================================
-        #  MOTOR DE ESCÁNER ÓPTICO ADAPTATIVO (PAPEL, PLÁSTICO BRILLANTE/MATE)
+        #  MOTOR DE ESCÁNER ÓPTICO ADAPTATIVO
         # =================================================================
         TIEMPO_MAX_ESCANEO = 15
 
@@ -1672,7 +1729,11 @@ def main(page: ft.Page):
         )
 
         # =================================================================
+<<<<<<< HEAD
         #  OVERLAY PANTALLA COMPLETA DE RUTA OSRM (DESPACHO) - RESPONSIVE
+=======
+        #  OVERLAY PANTALLA COMPLETA DE RUTA OSRM (DESPACHO)
+>>>>>>> 5c16095 (Actualiza ficha SG completa y renovacion de token Firebase)
         # =================================================================
         lbl_mapa_titulo = ft.Text("Ruta de Despacho", size=16, weight=ft.FontWeight.BOLD, color="white", expand=True)
         lbl_mapa_km = ft.Text("Distancia: 0.0 km", size=20, weight=ft.FontWeight.BOLD, color="#00e676")
@@ -1723,6 +1784,8 @@ def main(page: ft.Page):
                 actualizar_badge_nube()
                 cargar_sgs_despacho()
                 lanzar_sincronizacion()
+                if estado["vista"] == "buscar_sg":
+                    ejecutar_busqueda_sg()
                 mostrar_alerta(msg, False, 4000)
             else:
                 mostrar_alerta(msg, True, 3500)
@@ -1801,7 +1864,7 @@ def main(page: ft.Page):
         page.overlay.append(overlay_mapa)
 
         # =================================================================
-        #  GESTIÓN DE PEDIDOS Y CONSULTAS
+        #  GESTIÓN DE PEDIDOS, CONSULTAS Y BÚSQUEDA DIRECTA POR SG
         # =================================================================
         def obtener_valores_numericos():
             try:
@@ -1820,11 +1883,16 @@ def main(page: ft.Page):
             except Exception:
                 pass
 
+        def fmt_moneda(valor):
+            return f"$ {valor:,.0f}".replace(",", ".")
+
         def eliminar_registro(pedido_id, sg_valor):
             if not sesion_activa():
                 return
             db.eliminar_pedido(pedido_id, uid)
             actualizar_vista_diaria()
+            if estado["vista"] == "buscar_sg":
+                ejecutar_busqueda_sg()
             lanzar_sincronizacion(eliminar_sg=sg_valor)
 
         def abrir_dialogo_editar(p_id, fecha_actual_reg, sg_actual, tipo_actual, skus_actual, arts_actual, km_actual=0.0):
@@ -1927,6 +1995,9 @@ def main(page: ft.Page):
                     actualizar_vista_diaria()
                     actualizar_badge_nube()
                     lanzar_sincronizacion(eliminar_sg=sg_anterior if nuevo_sg != sg_anterior else None)
+                    if estado["vista"] == "buscar_sg":
+                        txt_buscar_sg.value = nuevo_sg
+                        ejecutar_busqueda_sg()
                     mostrar_alerta("Pedido actualizado correctamente.")
                 except ValueError:
                     mostrar_alerta("Verifica que SKUs, Artículos y Km sean números válidos.", True)
@@ -1965,8 +2036,173 @@ def main(page: ft.Page):
                 dlg.open = True
                 page.update()
 
-        def fmt_moneda(valor):
-            return f"$ {valor:,.0f}".replace(",", ".")
+        # ---- Subvista: Consulta directa por SG ----
+        txt_buscar_sg = ft.TextField(
+            label="Número de SG a consultar",
+            hint_text="Ej: 8091325985336344...",
+            keyboard_type=ft.KeyboardType.NUMBER,
+            expand=True,
+            on_submit=lambda e: ejecutar_busqueda_sg(),
+        )
+        resultado_sg_container = ft.Column(spacing=10)
+
+        def _buscar_registros_sg_local(termino):
+            t = (termino or "").strip().lower()
+            if not t:
+                return []
+            if hasattr(db, "buscar_pedidos_por_sg"):
+                try:
+                    return db.buscar_pedidos_por_sg(uid, t)
+                except Exception:
+                    pass
+            hoy_str = datetime.now().strftime("%Y-%m-%d")
+            todos = db.obtener_pedidos_por_rango("2000-01-01", hoy_str, uid)
+            exactos = [r for r in todos if str(r[2]).strip().lower() == t]
+            if exactos:
+                return exactos
+            return [r for r in todos if t in str(r[2]).strip().lower()]
+
+        def _construir_ficha_sg(fila):
+            p_id, fecha, sg, tipo, skus, arts, ingreso = fila[:7]
+            km_reg = float(fila[7]) if len(fila) > 7 else 0.0
+            sinc_flag = fila[8] if len(fila) > 8 else 1
+
+            tipo_cap = str(tipo or "Picking").strip().capitalize()
+            aplica_despacho = tipo_cap in ("Driver", "Shopper") or km_reg > 0.0
+
+            km_cfg = tarifas["vigentes"].get(
+                "Kilometro", {"base": TARIFA_KM_IDA_DEFECTO, "unidad": TARIFA_KM_VUELTA_DEFECTO}
+            )
+            tarifa_ida = float(km_cfg.get("base", TARIFA_KM_IDA_DEFECTO))
+            tarifa_vuelta = float(km_cfg.get("unidad", TARIFA_KM_VUELTA_DEFECTO))
+            adicional_km = km_reg * (tarifa_ida + tarifa_vuelta) if km_reg > 0 else 0.0
+            base_sin_km = max(0.0, float(ingreso or 0.0) - adicional_km)
+
+            if not aplica_despacho:
+                despacho_txt = "No aplica (Picking)"
+            elif km_reg > 0:
+                despacho_txt = f"Aplica — {km_reg:g} km (+ {fmt_moneda(adicional_km)})"
+            else:
+                despacho_txt = "Aplica (Driver/Shopper — 0 km registrados)"
+
+            estado_nube_txt = "Sincronizado en nube" if sinc_flag else "Pendiente de subir"
+
+            return ft.Container(
+                padding=14,
+                border_radius=12,
+                bgcolor="#ffffff",
+                border=ft.Border.all(1.5, "#1a237e"),
+                content=ft.Column(
+                    [
+                        ft.Row(
+                            [
+                                ft.Text(f"SG: {sg}", size=17, weight=ft.FontWeight.BOLD, color="#1a237e", expand=True),
+                                ft.Container(
+                                    padding=ft.Padding.symmetric(horizontal=10, vertical=4),
+                                    border_radius=12,
+                                    bgcolor="#e8f5e9",
+                                    content=ft.Text(fmt_moneda(ingreso), size=15, weight=ft.FontWeight.BOLD, color="#2e7d32"),
+                                ),
+                            ],
+                            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                        ),
+                        ft.Text(f"📅 Fecha: {fecha}", size=13, color="#212121", weight=ft.FontWeight.W_500),
+                        ft.Text(f"🏷️ Modalidad: {tipo_cap}", size=13, color="#212121", weight=ft.FontWeight.BOLD),
+                        ft.Row(
+                            [
+                                ft.Text(f"📦 SKUs: {skus}", size=13, color="#212121", expand=True),
+                                ft.Text(f"🔢 Cant. Artículos: {arts}", size=13, color="#212121", expand=True),
+                            ],
+                            wrap=True,
+                        ),
+                        ft.Text(f"🚚 Despacho / Ruta: {despacho_txt}", size=13, color="#212121"),
+                        ft.Text(
+                            f"💰 Desglose: Base/Unidades {fmt_moneda(base_sin_km)} + Ruta {fmt_moneda(adicional_km)}",
+                            size=12,
+                            color="#455a64",
+                        ),
+                        ft.Text(f"☁️ Sincronización: {estado_nube_txt}", size=12, color="#546e7a"),
+                        ft.Row(
+                            [
+                                ft.Button(
+                                    content="✏️ Editar",
+                                    bgcolor="#303f9f",
+                                    color="white",
+                                    height=36,
+                                    on_click=lambda e, pid=p_id, f=fecha, s=sg, t=tipo_cap, sk=skus, ar=arts, km=km_reg: abrir_dialogo_editar(pid, f, s, t, sk, ar, km),
+                                ),
+                                ft.Button(
+                                    content="🗑️ Eliminar",
+                                    bgcolor="#c62828",
+                                    color="white",
+                                    height=36,
+                                    on_click=lambda e, pid=p_id, s=sg: eliminar_registro(pid, s),
+                                ),
+                            ],
+                            spacing=8,
+                        ),
+                    ],
+                    spacing=6,
+                    tight=True,
+                ),
+            )
+
+        def ejecutar_busqueda_sg(e=None, intentar_nube=False):
+            if not sesion_activa():
+                return
+            termino = (txt_buscar_sg.value or "").strip()
+            resultado_sg_container.controls.clear()
+            if not termino:
+                resultado_sg_container.controls.append(
+                    ft.Text("Ingresa o pega un número de SG para ver todos sus datos asociados.", size=13, color="#666666")
+                )
+                page.update()
+                return
+
+            encontrados = _buscar_registros_sg_local(termino)
+            if not encontrados and intentar_nube and cloud.configurado:
+                if not cloud.id_token and clave_sesion:
+                    cloud.autenticar_o_registrar(rut_usuario, clave_sesion)
+                if cloud.id_token:
+                    remotos = cloud.descargar_pedidos(rut_usuario)
+                    if remotos:
+                        db.importar_desde_nube(uid, remotos)
+                        encontrados = _buscar_registros_sg_local(termino)
+
+            if encontrados:
+                for reg in encontrados:
+                    resultado_sg_container.controls.append(_construir_ficha_sg(reg))
+            else:
+                resultado_sg_container.controls.append(
+                    ft.Container(
+                        padding=12,
+                        border_radius=10,
+                        bgcolor="#fff8e1",
+                        border=ft.Border.all(1, "#ffe082"),
+                        content=ft.Column(
+                            [
+                                ft.Text(f"No se encontró el SG '{termino}' en la base local.", size=13, weight=ft.FontWeight.BOLD, color="#8d6e63"),
+                                ft.Button(
+                                    content="☁️ Buscar en Firebase / Sincronizar",
+                                    bgcolor="#ef6c00",
+                                    color="white",
+                                    height=36,
+                                    on_click=lambda ev: ejecutar_busqueda_sg(intentar_nube=True),
+                                ),
+                            ],
+                            spacing=8,
+                        ),
+                    )
+                )
+            page.update()
+
+        def limpiar_busqueda_sg(e=None):
+            txt_buscar_sg.value = ""
+            resultado_sg_container.controls.clear()
+            resultado_sg_container.controls.append(
+                ft.Text("Ingresa o pega un número de SG para ver todos sus datos asociados.", size=13, color="#666666")
+            )
+            page.update()
 
         def renderizar_tabla(registros):
             lista_pedidos_container.controls.clear()
@@ -2057,6 +2293,11 @@ def main(page: ft.Page):
 
         def actualizar_vista_diaria():
             if not sesion_activa():
+                return
+            if estado["vista"] == "buscar_sg":
+                lbl_titulo_lista.visible = False
+                lista_pedidos_container.controls.clear()
+                page.update()
                 return
             if estado["vista"] == "consultas" and estado["rango"]:
                 desde, hasta = estado["rango"]
@@ -2598,6 +2839,26 @@ def main(page: ft.Page):
 
             mostrar_alerta("Pedido registrado correctamente.")
 
+        def _ocultar_subvistas_principales():
+            seccion_registro.visible = False
+            seccion_consultas.visible = False
+            seccion_consulta_sg.visible = False
+            tarjeta_resumen.visible = False
+            lbl_titulo_lista.visible = False
+            lista_pedidos_container.controls.clear()
+
+        def ir_a_buscar_sg():
+            if not sesion_activa():
+                return
+            panel_gestion.visible = False
+            estado["vista"] = "buscar_sg"
+            _ocultar_subvistas_principales()
+            seccion_consulta_sg.visible = True
+            if not resultado_sg_container.controls:
+                limpiar_busqueda_sg()
+            else:
+                page.update()
+
         def ir_a_consultas():
             if not sesion_activa():
                 return
@@ -2605,8 +2866,9 @@ def main(page: ft.Page):
             estado["vista"] = "consultas"
             estado["rango"] = None
             estado["mostrar"] = False
-            seccion_registro.visible = False
+            _ocultar_subvistas_principales()
             seccion_consultas.visible = True
+            tarjeta_resumen.visible = True
             actualizar_vista_diaria()
 
         def ir_a_menu():
@@ -2615,8 +2877,9 @@ def main(page: ft.Page):
             estado["vista"] = "inicio"
             estado["rango"] = None
             estado["mostrar"] = True
-            seccion_consultas.visible = False
+            _ocultar_subvistas_principales()
             seccion_registro.visible = True
+            tarjeta_resumen.visible = True
             actualizar_vista_diaria()
 
         def exportar_pdf_consulta(e=None):
@@ -2644,13 +2907,24 @@ def main(page: ft.Page):
             except Exception as ex:
                 mostrar_alerta(f"No se pudo generar el PDF: {ex}", es_error=True, ms=4000)
 
+<<<<<<< HEAD
         # ---- Encabezado responsivo (nunca desborda el borde derecho) ----
+=======
+        # ---- Encabezado responsivo ----
+>>>>>>> 5c16095 (Actualiza ficha SG completa y renovacion de token Firebase)
         btn_gestion = ft.Button(
             content="⚙️ Gestión",
             bgcolor="#8e24aa",
             color="white",
             height=36,
             on_click=lambda e: alternar_panel_gestion(),
+        )
+        btn_buscar_sg = ft.Button(
+            content="🔎 SG",
+            bgcolor="#1565c0",
+            color="white",
+            height=36,
+            on_click=lambda e: ir_a_buscar_sg(),
         )
         btn_consultas = ft.Button(
             content="🔍 Consultas",
@@ -2672,6 +2946,7 @@ def main(page: ft.Page):
                 ft.Row(
                     [
                         ft.Icon(ft.Icons.PERSON, size=20, color="#1a237e"),
+<<<<<<< HEAD
                         ft.Text(
                             f"{usuario['nombre']}" + (" (Admin)" if es_admin else ""),
                             size=15,
@@ -2681,13 +2956,20 @@ def main(page: ft.Page):
                             overflow=ft.TextOverflow.ELLIPSIS,
                             expand=True,
                         ),
+=======
+                        lbl_nombre_usuario,
+>>>>>>> 5c16095 (Actualiza ficha SG completa y renovacion de token Firebase)
                         btn_sync,
                     ],
                     spacing=6,
                     vertical_alignment=ft.CrossAxisAlignment.CENTER,
                 ),
                 ft.Row(
+<<<<<<< HEAD
                     [btn_gestion, btn_consultas, btn_salir],
+=======
+                    [btn_gestion, btn_buscar_sg, btn_consultas, btn_salir],
+>>>>>>> 5c16095 (Actualiza ficha SG completa y renovacion de token Firebase)
                     spacing=6,
                     wrap=True,
                 ),
@@ -2729,6 +3011,47 @@ def main(page: ft.Page):
             ],
             visible=True,
             spacing=10
+        )
+
+        seccion_consulta_sg = ft.Column(
+            [
+                ft.Row(
+                    [
+                        ft.Text("Consulta rápida por SG", size=17, weight=ft.FontWeight.BOLD, expand=True),
+                        ft.Button(
+                            content="⬅️ Menú",
+                            bgcolor="#1a237e",
+                            color="white",
+                            height=38,
+                            on_click=lambda e: ir_a_menu(),
+                        ),
+                    ],
+                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
+                ft.Row(
+                    [
+                        txt_buscar_sg,
+                        ft.Button(
+                            content="Buscar",
+                            bgcolor="#1565c0",
+                            color="white",
+                            height=46,
+                            on_click=lambda e: ejecutar_busqueda_sg(),
+                        ),
+                        ft.IconButton(
+                            icon=ft.Icons.CLEAR,
+                            tooltip="Limpiar",
+                            on_click=limpiar_busqueda_sg,
+                        ),
+                    ],
+                    spacing=6,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
+                resultado_sg_container,
+            ],
+            visible=False,
+            spacing=10,
         )
 
         seccion_consultas = ft.Column(
@@ -2793,6 +3116,7 @@ def main(page: ft.Page):
             tarjeta_resumen,
             ft.Divider(height=6, color="transparent"),
             seccion_registro,
+            seccion_consulta_sg,
             seccion_consultas,
             ft.Divider(height=12),
             lbl_titulo_lista,

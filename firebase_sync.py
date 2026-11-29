@@ -18,6 +18,16 @@ def _clave_firebase(id_boosmap_o_clave: str) -> str:
     return f"cpk_{id_boosmap_o_clave}"
 
 
+def _leer_numero_firestore(campo: dict, defecto: float = 0.0) -> float:
+    if not isinstance(campo, dict):
+        return defecto
+    if "doubleValue" in campo:
+        return float(campo["doubleValue"])
+    if "integerValue" in campo:
+        return float(campo["integerValue"])
+    return defecto
+
+
 class FirebaseCloudSync:
     def __init__(self, timeout: int = 8):
         self.timeout = timeout
@@ -99,12 +109,19 @@ class FirebaseCloudSync:
     def _headers(self) -> dict:
         return {"Authorization": f"Bearer {self.id_token}", "Content-Type": "application/json"}
 
+    def _request(self, metodo: str, url: str, json_body: dict | None = None):
+        if not self.id_token:
+            return None
+        resp = requests.request(metodo, url, json=json_body, headers=self._headers(), timeout=self.timeout)
+        if resp.status_code == 401 and self.renovar_token():
+            resp = requests.request(metodo, url, json=json_body, headers=self._headers(), timeout=self.timeout)
+        return resp
+
     # -------------------- USUARIOS Y SOLICITUDES --------------------
     def guardar_perfil_usuario(self, rut: str, nombre: str, correo: str | None, rol: str, activo: bool) -> bool:
         if not self.id_token:
             return False
-        rut_norm = rut.lower()
-        url = f"{FIRESTORE_BASE_URL}/usuarios/{rut_norm}"
+        url = f"{FIRESTORE_BASE_URL}/usuarios/{rut.lower()}"
         doc = {
             "fields": {
                 "rut": {"stringValue": rut.upper()},
@@ -115,8 +132,8 @@ class FirebaseCloudSync:
             }
         }
         try:
-            resp = requests.patch(url, json=doc, headers=self._headers(), timeout=self.timeout)
-            return resp.status_code == 200
+            resp = self._request("PATCH", url, json_body=doc)
+            return resp is not None and resp.status_code == 200
         except Exception as ex:
             print(f"[FIREBASE PERFIL GUARDAR ERROR] {ex}")
             return False
@@ -126,8 +143,8 @@ class FirebaseCloudSync:
             return None
         url = f"{FIRESTORE_BASE_URL}/usuarios/{rut.lower()}"
         try:
-            resp = requests.get(url, headers=self._headers(), timeout=self.timeout)
-            if resp.status_code != 200:
+            resp = self._request("GET", url)
+            if resp is None or resp.status_code != 200:
                 return None
             f = resp.json().get("fields", {})
             return {
@@ -146,8 +163,8 @@ class FirebaseCloudSync:
             return []
         url = f"{FIRESTORE_BASE_URL}/usuarios?pageSize=500"
         try:
-            resp = requests.get(url, headers=self._headers(), timeout=self.timeout)
-            if resp.status_code != 200:
+            resp = self._request("GET", url)
+            if resp is None or resp.status_code != 200:
                 return []
             resultado = []
             for d in resp.json().get("documents", []):
@@ -171,8 +188,8 @@ class FirebaseCloudSync:
             return False
         url = f"{FIRESTORE_BASE_URL}/usuarios/{rut.lower()}"
         try:
-            resp = requests.delete(url, headers=self._headers(), timeout=self.timeout)
-            return resp.status_code in (200, 404)
+            resp = self._request("DELETE", url)
+            return resp is not None and resp.status_code in (200, 404)
         except Exception:
             return False
 
@@ -186,8 +203,8 @@ class FirebaseCloudSync:
             fields[f"{tipo}_base"] = {"doubleValue": float(vals["base"])}
             fields[f"{tipo}_unidad"] = {"doubleValue": float(vals["unidad"])}
         try:
-            resp = requests.patch(url, json={"fields": fields}, headers=self._headers(), timeout=self.timeout)
-            return resp.status_code == 200
+            resp = self._request("PATCH", url, json_body={"fields": fields})
+            return resp is not None and resp.status_code == 200
         except Exception:
             return False
 
@@ -196,16 +213,16 @@ class FirebaseCloudSync:
             return None
         url = f"{FIRESTORE_BASE_URL}/config/tarifas"
         try:
-            resp = requests.get(url, headers=self._headers(), timeout=self.timeout)
-            if resp.status_code != 200:
+            resp = self._request("GET", url)
+            if resp is None or resp.status_code != 200:
                 return None
             f = resp.json().get("fields", {})
             resultado = {}
             for tipo in ("Picking", "Driver", "Shopper", "Kilometro"):
                 if f"{tipo}_base" in f and f"{tipo}_unidad" in f:
                     resultado[tipo] = {
-                        "base": float(f[f"{tipo}_base"].get("doubleValue", 0)),
-                        "unidad": float(f[f"{tipo}_unidad"].get("doubleValue", 0)),
+                        "base": _leer_numero_firestore(f[f"{tipo}_base"], 0.0),
+                        "unidad": _leer_numero_firestore(f[f"{tipo}_unidad"], 0.0),
                     }
             if all(k in resultado for k in ("Picking", "Driver", "Shopper")):
                 if "Kilometro" not in resultado:
@@ -233,10 +250,8 @@ class FirebaseCloudSync:
             }
         }
         try:
-            resp = requests.patch(url, json=doc, headers=self._headers(), timeout=self.timeout)
-            if resp.status_code == 401 and self.renovar_token():
-                resp = requests.patch(url, json=doc, headers=self._headers(), timeout=self.timeout)
-            return resp.status_code == 200
+            resp = self._request("PATCH", url, json_body=doc)
+            return resp is not None and resp.status_code == 200
         except Exception:
             return False
 
@@ -246,8 +261,8 @@ class FirebaseCloudSync:
         sg_doc = str(sg).replace("/", "_")
         url = f"{FIRESTORE_BASE_URL}/usuarios/{rut.lower()}/pedidos/{sg_doc}"
         try:
-            resp = requests.delete(url, headers=self._headers(), timeout=self.timeout)
-            return resp.status_code in (200, 404)
+            resp = self._request("DELETE", url)
+            return resp is not None and resp.status_code in (200, 404)
         except Exception:
             return False
 
@@ -256,8 +271,8 @@ class FirebaseCloudSync:
             return []
         url = f"{FIRESTORE_BASE_URL}/usuarios/{rut.lower()}/pedidos?pageSize=1000"
         try:
-            resp = requests.get(url, headers=self._headers(), timeout=self.timeout)
-            if resp.status_code != 200:
+            resp = self._request("GET", url)
+            if resp is None or resp.status_code != 200:
                 return []
             documentos = resp.json().get("documents", [])
             resultado = []
@@ -267,10 +282,10 @@ class FirebaseCloudSync:
                     "fecha": f.get("fecha", {}).get("stringValue", ""),
                     "sg": f.get("sg", {}).get("stringValue", ""),
                     "tipo": f.get("tipo", {}).get("stringValue", "Picking"),
-                    "skus": int(f.get("skus", {}).get("integerValue", 0)),
-                    "articulos": int(f.get("articulos", {}).get("integerValue", 0)),
-                    "ingreso": float(f.get("ingreso", {}).get("doubleValue", 0.0)),
-                    "km_recorridos": float(f.get("km_recorridos", {}).get("doubleValue", 0.0)),
+                    "skus": int(_leer_numero_firestore(f.get("skus", {}), 0.0)),
+                    "articulos": int(_leer_numero_firestore(f.get("articulos", {}), 0.0)),
+                    "ingreso": _leer_numero_firestore(f.get("ingreso", {}), 0.0),
+                    "km_recorridos": _leer_numero_firestore(f.get("km_recorridos", {}), 0.0),
                 })
             return resultado
         except Exception:

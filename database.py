@@ -1,22 +1,26 @@
 import os
 import sqlite3
 import hmac
+import math
 from datetime import datetime, timedelta
 
-from seguridad import (normalizar_rut, validar_rut, validar_id_boosmap, hash_clave,
-                       carpetas_de_datos, carpeta_destino)
+from seguridad import (
+    normalizar_rut,
+    validar_rut,
+    validar_id_boosmap,
+    hash_clave,
+    carpetas_de_datos,
+    carpeta_destino,
+)
 from calculator import (
     TARIFAS_POR_DEFECTO,
     TARIFA_KM_IDA_DEFECTO,
     TARIFA_KM_VUELTA_DEFECTO,
     calcular_ingreso,
 )
-import math
 
 MAX_INTENTOS = 5          # intentos fallidos antes de bloquear
 MINUTOS_BLOQUEO = 15      # duración del bloqueo
-
-
 NOMBRE_BD = "picking_tracker.db"
 
 
@@ -124,8 +128,10 @@ class DatabaseManager:
                 )
             """)
             for tipo, t in TARIFAS_POR_DEFECTO.items():
-                conn.execute("INSERT OR IGNORE INTO tarifas (tipo, base, unidad) VALUES (?, ?, ?)",
-                             (tipo, t["base"], t["unidad"]))
+                conn.execute(
+                    "INSERT OR IGNORE INTO tarifas (tipo, base, unidad) VALUES (?, ?, ?)",
+                    (tipo, t["base"], t["unidad"]),
+                )
             conn.execute(
                 "INSERT OR IGNORE INTO tarifas (tipo, base, unidad) VALUES ('Kilometro', ?, ?)",
                 (TARIFA_KM_IDA_DEFECTO, TARIFA_KM_VUELTA_DEFECTO),
@@ -136,21 +142,32 @@ class DatabaseManager:
         rut = os.environ.get("PICKING_ADMIN_RUT")
         clave = os.environ.get("PICKING_ADMIN_CLAVE")
         if rut and clave:
-            self.crear_admin(rut, os.environ.get("PICKING_ADMIN_NOMBRE", "Administrador"),
-                             os.environ.get("PICKING_ADMIN_CORREO", ""), clave)
+            self.crear_admin(
+                rut,
+                os.environ.get("PICKING_ADMIN_NOMBRE", "Administrador"),
+                os.environ.get("PICKING_ADMIN_CORREO", ""),
+                clave,
+            )
 
     # ------------------------------------------------------------------ usuarios
     @staticmethod
     def _usuario(fila):
         if not fila:
             return None
-        return {"id": fila[0], "rut": fila[1], "nombre": fila[2], "correo": fila[3],
-                "rol": fila[4], "activo": bool(fila[5])}
+        return {
+            "id": fila[0],
+            "rut": fila[1],
+            "nombre": fila[2],
+            "correo": fila[3],
+            "rol": fila[4],
+            "activo": bool(fila[5]),
+        }
 
     def obtener_usuario(self, usuario_id):
         with self.conectar() as conn:
             fila = conn.execute(
-                "SELECT id, rut, nombre, correo, rol, activo FROM usuarios WHERE id = ?", (usuario_id,)
+                "SELECT id, rut, nombre, correo, rol, activo FROM usuarios WHERE id = ?",
+                (usuario_id,),
             ).fetchone()
             return self._usuario(fila)
 
@@ -158,7 +175,8 @@ class DatabaseManager:
         rut = normalizar_rut(rut)
         with self.conectar() as conn:
             fila = conn.execute(
-                "SELECT id, rut, nombre, correo, rol, activo FROM usuarios WHERE rut = ?", (rut,)
+                "SELECT id, rut, nombre, correo, rol, activo FROM usuarios WHERE rut = ?",
+                (rut,),
             ).fetchone()
             return self._usuario(fila)
 
@@ -177,7 +195,7 @@ class DatabaseManager:
                 conn.execute(
                     "INSERT INTO usuarios (rut, nombre, correo, clave_hash, rol, activo, creado) "
                     "VALUES (?, ?, ?, ?, 'usuario', 0, ?)",
-                    (rut, nombre, correo, hash_clave(id_boosmap), datetime.now().isoformat(timespec="seconds"))
+                    (rut, nombre, correo, hash_clave(id_boosmap), datetime.now().isoformat(timespec="seconds")),
                 )
                 conn.commit()
         except sqlite3.IntegrityError:
@@ -196,17 +214,18 @@ class DatabaseManager:
                     cur = conn.execute(
                         "INSERT INTO usuarios (rut, nombre, correo, clave_hash, rol, activo, creado) "
                         "VALUES (?, ?, ?, ?, 'admin', 1, ?)",
-                        (rut, nombre, correo, hash_clave(clave), ahora)
+                        (rut, nombre, correo, hash_clave(clave), ahora),
                     )
                     admin_id = cur.lastrowid
                 except sqlite3.IntegrityError:
                     conn.execute(
                         "UPDATE usuarios SET nombre=?, correo=?, clave_hash=?, rol='admin', activo=1 WHERE rut=?",
-                        (nombre, correo, hash_clave(clave), rut)
+                        (nombre, correo, hash_clave(clave), rut),
                     )
                     admin_id = conn.execute("SELECT id FROM usuarios WHERE rut=?", (rut,)).fetchone()[0]
                 huerfanos = conn.execute(
-                    "UPDATE pedidos SET usuario_id = ? WHERE usuario_id IS NULL", (admin_id,)
+                    "UPDATE pedidos SET usuario_id = ? WHERE usuario_id IS NULL",
+                    (admin_id,),
                 ).rowcount
                 conn.commit()
         except sqlite3.IntegrityError:
@@ -225,12 +244,12 @@ class DatabaseManager:
                 if clave_plana:
                     conn.execute(
                         "UPDATE usuarios SET nombre=?, correo=?, clave_hash=?, rol=?, activo=? WHERE rut=?",
-                        (nombre, correo, hash_clave(clave_plana), rol, activo_int, rut)
+                        (nombre, correo, hash_clave(clave_plana), rol, activo_int, rut),
                     )
                 else:
                     conn.execute(
                         "UPDATE usuarios SET nombre=?, correo=?, rol=?, activo=? WHERE rut=?",
-                        (nombre, correo, rol, activo_int, rut)
+                        (nombre, correo, rol, activo_int, rut),
                     )
                 conn.commit()
             else:
@@ -238,8 +257,15 @@ class DatabaseManager:
                 conn.execute(
                     "INSERT INTO usuarios (rut, nombre, correo, clave_hash, rol, activo, creado) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (rut, nombre, correo, hash_clave(clave_para_hash), rol, activo_int,
-                     datetime.now().isoformat(timespec="seconds"))
+                    (
+                        rut,
+                        nombre,
+                        correo,
+                        hash_clave(clave_para_hash),
+                        rol,
+                        activo_int,
+                        datetime.now().isoformat(timespec="seconds"),
+                    ),
                 )
                 conn.commit()
         return self.obtener_usuario_por_rut(rut)
@@ -251,7 +277,8 @@ class DatabaseManager:
         ahora = datetime.now()
         with self.conectar() as conn:
             intento = conn.execute(
-                "SELECT fallos, bloqueado_hasta FROM intentos_login WHERE rut = ?", (rut,)
+                "SELECT fallos, bloqueado_hasta FROM intentos_login WHERE rut = ?",
+                (rut,),
             ).fetchone()
             if intento and intento[1]:
                 hasta = datetime.fromisoformat(intento[1])
@@ -259,7 +286,8 @@ class DatabaseManager:
                     return "bloqueado", int((hasta - ahora).total_seconds() // 60) + 1
 
             fila = conn.execute(
-                "SELECT id, rut, nombre, correo, rol, activo, clave_hash FROM usuarios WHERE rut = ?", (rut,)
+                "SELECT id, rut, nombre, correo, rol, activo, clave_hash FROM usuarios WHERE rut = ?",
+                (rut,),
             ).fetchone()
             hash_ingresado = hash_clave(clave)
             correcto = fila is not None and hmac.compare_digest(fila[6], hash_ingresado)
@@ -273,7 +301,7 @@ class DatabaseManager:
                 conn.execute(
                     "INSERT INTO intentos_login (rut, fallos, bloqueado_hasta) VALUES (?, ?, ?) "
                     "ON CONFLICT(rut) DO UPDATE SET fallos = excluded.fallos, bloqueado_hasta = excluded.bloqueado_hasta",
-                    (rut, fallos, bloqueado)
+                    (rut, fallos, bloqueado),
                 )
                 conn.commit()
                 return "credenciales", None
@@ -286,9 +314,13 @@ class DatabaseManager:
 
     # ---------------------------------------------------- administración de usuarios
     def _es_admin_activo(self, conn, usuario_id):
-        return conn.execute(
-            "SELECT 1 FROM usuarios WHERE id = ? AND rol = 'admin' AND activo = 1", (usuario_id,)
-        ).fetchone() is not None
+        return (
+            conn.execute(
+                "SELECT 1 FROM usuarios WHERE id = ? AND rol = 'admin' AND activo = 1",
+                (usuario_id,),
+            ).fetchone()
+            is not None
+        )
 
     def listar_usuarios(self, solicitante_id):
         with self.conectar() as conn:
@@ -305,7 +337,7 @@ class DatabaseManager:
                 return False
             cur = conn.execute(
                 "UPDATE usuarios SET activo = ? WHERE id = ? AND rol != 'admin'",
-                (1 if activo else 0, usuario_id)
+                (1 if activo else 0, usuario_id),
             )
             conn.commit()
             return cur.rowcount > 0
@@ -317,7 +349,7 @@ class DatabaseManager:
             cur = conn.execute(
                 "DELETE FROM usuarios WHERE id = ? AND activo = 0 AND rol != 'admin' "
                 "AND NOT EXISTS (SELECT 1 FROM pedidos p WHERE p.usuario_id = usuarios.id)",
-                (usuario_id,)
+                (usuario_id,),
             )
             conn.commit()
             return cur.rowcount > 0
@@ -343,8 +375,11 @@ class DatabaseManager:
                 base, unidad = float(t["base"]), float(t["unidad"])
             except (KeyError, TypeError, ValueError):
                 return False, f"Montos inválidos en {tipo}."
-            if (not (math.isfinite(base) and math.isfinite(unidad))
-                    or not (0 <= base <= 1_000_000) or not (0 <= unidad <= 1_000_000)):
+            if (
+                not (math.isfinite(base) and math.isfinite(unidad))
+                or not (0 <= base <= 1_000_000)
+                or not (0 <= unidad <= 1_000_000)
+            ):
                 return False, f"Los montos de {tipo} deben estar entre 0 y 1.000.000."
             limpias[tipo] = (base, unidad)
         if not limpias:
@@ -356,7 +391,7 @@ class DatabaseManager:
                 conn.execute(
                     "INSERT INTO tarifas (tipo, base, unidad) VALUES (?, ?, ?) "
                     "ON CONFLICT(tipo) DO UPDATE SET base = excluded.base, unidad = excluded.unidad",
-                    (tipo, base, unidad)
+                    (tipo, base, unidad),
                 )
             conn.commit()
         return True, "Tarifas actualizadas."
@@ -372,10 +407,13 @@ class DatabaseManager:
         tipo_cap = str(tipo).strip().capitalize()
         km_val = 0.0 if tipo_cap == "Picking" else float(km_recorridos or 0.0)
         with self.conectar() as conn:
-            cur = conn.execute("""
+            cur = conn.execute(
+                """
                 INSERT INTO pedidos (fecha, sg, tipo, skus, articulos, ingreso, usuario_id, sincronizado, km_recorridos)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (fecha, sg, tipo, skus, articulos, ingreso, usuario_id, sincronizado, km_val))
+                """,
+                (fecha, sg, tipo, skus, articulos, ingreso, usuario_id, sincronizado, km_val),
+            )
             conn.commit()
             return cur.lastrowid
 
@@ -383,12 +421,45 @@ class DatabaseManager:
         tipo_cap = str(tipo).strip().capitalize()
         km_val = 0.0 if tipo_cap == "Picking" else float(km_recorridos or 0.0)
         with self.conectar() as conn:
-            conn.execute("""
+            conn.execute(
+                """
                 UPDATE pedidos
                 SET fecha = ?, sg = ?, tipo = ?, skus = ?, articulos = ?, ingreso = ?, km_recorridos = ?, sincronizado = 0
                 WHERE id = ? AND usuario_id = ?
-            """, (fecha, sg, tipo, skus, articulos, ingreso, km_val, pedido_id, usuario_id))
+                """,
+                (fecha, sg, tipo, skus, articulos, ingreso, km_val, pedido_id, usuario_id),
+            )
             conn.commit()
+
+    def buscar_pedidos_por_sg(self, usuario_id, termino):
+        """Busca pedidos del usuario por SG (coincidencia exacta primero, luego parcial)."""
+        t = str(termino or "").strip()
+        if not t:
+            return []
+        with self.conectar() as conn:
+            exactas = conn.execute(
+                """
+                SELECT id, fecha, sg, tipo, skus, articulos, ingreso,
+                       COALESCE(km_recorridos, 0), COALESCE(sincronizado, 0)
+                FROM pedidos
+                WHERE usuario_id = ? AND LOWER(TRIM(sg)) = LOWER(?)
+                ORDER BY fecha DESC, id DESC
+                """,
+                (usuario_id, t),
+            ).fetchall()
+            if exactas:
+                return exactas
+
+            return conn.execute(
+                """
+                SELECT id, fecha, sg, tipo, skus, articulos, ingreso,
+                       COALESCE(km_recorridos, 0), COALESCE(sincronizado, 0)
+                FROM pedidos
+                WHERE usuario_id = ? AND LOWER(sg) LIKE LOWER(?)
+                ORDER BY fecha DESC, id DESC
+                """,
+                (usuario_id, f"%{t}%"),
+            ).fetchall()
 
     def asignar_km_a_sg(self, usuario_id, sg, km_recorridos, tarifas=None):
         """Aplica el adicional de kilómetros (ida + vuelta) únicamente al SG indicado si es Driver o Shopper."""
@@ -403,10 +474,13 @@ class DatabaseManager:
         km_cfg = tarifas_vig.get("Kilometro", {"base": TARIFA_KM_IDA_DEFECTO, "unidad": TARIFA_KM_VUELTA_DEFECTO})
 
         with self.conectar() as conn:
-            fila = conn.execute("""
+            fila = conn.execute(
+                """
                 SELECT id, tipo, skus, articulos
                 FROM pedidos WHERE sg = ? AND usuario_id = ?
-            """, (sg_limpio, usuario_id)).fetchone()
+                """,
+                (sg_limpio, usuario_id),
+            ).fetchone()
 
             if not fila:
                 return False, f"No se encontró el SG '{sg_limpio}' en tus pedidos."
@@ -425,43 +499,55 @@ class DatabaseManager:
                 tarifa_km_ida=float(km_cfg.get("base", TARIFA_KM_IDA_DEFECTO)),
                 tarifa_km_vuelta=float(km_cfg.get("unidad", TARIFA_KM_VUELTA_DEFECTO)),
             )
-            conn.execute("""
+            conn.execute(
+                """
                 UPDATE pedidos
                 SET km_recorridos = ?, ingreso = ?, sincronizado = 0
                 WHERE id = ? AND usuario_id = ?
-            """, (km_val, nuevo_ingreso, p_id, usuario_id))
+                """,
+                (km_val, nuevo_ingreso, p_id, usuario_id),
+            )
             conn.commit()
             return True, f"SG {sg_limpio} actualizado: {km_val} km asignados (Nuevo total: $ {nuevo_ingreso:,.0f}).".replace(",", ".")
 
     def obtener_pedidos_despacho_recientes(self, usuario_id, limite=40):
         """Lista pedidos Driver/Shopper recientes del usuario para seleccionarlos rápido en Despacho."""
         with self.conectar() as conn:
-            return conn.execute("""
+            return conn.execute(
+                """
                 SELECT id, fecha, sg, tipo, skus, articulos, ingreso, COALESCE(km_recorridos, 0)
                 FROM pedidos
                 WHERE usuario_id = ? AND LOWER(tipo) IN ('driver', 'shopper')
                 ORDER BY fecha DESC, id DESC
                 LIMIT ?
-            """, (usuario_id, limite)).fetchall()
+                """,
+                (usuario_id, limite),
+            ).fetchall()
 
     def obtener_pedidos_por_fecha(self, fecha, usuario_id):
         with self.conectar() as conn:
             cursor = conn.cursor()
-            cursor.execute("""
+            cursor.execute(
+                """
                 SELECT id, sg, tipo, skus, articulos, ingreso, COALESCE(km_recorridos, 0)
                 FROM pedidos WHERE fecha = ? AND usuario_id = ? ORDER BY id DESC
-            """, (fecha, usuario_id))
+                """,
+                (fecha, usuario_id),
+            )
             return cursor.fetchall()
 
     def obtener_pedidos_por_rango(self, fecha_desde, fecha_hasta, usuario_id):
-        """Pedidos del usuario entre dos fechas (inclusive, AAAA-MM-DD), más recientes primero"""
+        """Pedidos del usuario entre dos fechas (inclusive, AAAA-MM-DD), más recientes primero."""
         with self.conectar() as conn:
             cursor = conn.cursor()
-            cursor.execute("""
+            cursor.execute(
+                """
                 SELECT id, fecha, sg, tipo, skus, articulos, ingreso, COALESCE(km_recorridos, 0)
                 FROM pedidos WHERE fecha BETWEEN ? AND ? AND usuario_id = ?
                 ORDER BY fecha DESC, id DESC
-            """, (fecha_desde, fecha_hasta, usuario_id))
+                """,
+                (fecha_desde, fecha_hasta, usuario_id),
+            )
             return cursor.fetchall()
 
     def eliminar_pedido(self, pedido_id, usuario_id):
@@ -472,14 +558,25 @@ class DatabaseManager:
     # ---------------------------------------------------- sincronización con Firebase
     def obtener_pendientes_sync(self, usuario_id):
         with self.conectar() as conn:
-            filas = conn.execute("""
+            filas = conn.execute(
+                """
                 SELECT id, fecha, sg, tipo, skus, articulos, ingreso, COALESCE(km_recorridos, 0)
                 FROM pedidos WHERE usuario_id = ? AND sincronizado = 0
                 ORDER BY id ASC
-            """, (usuario_id,)).fetchall()
+                """,
+                (usuario_id,),
+            ).fetchall()
             return [
-                {"id": f[0], "fecha": f[1], "sg": f[2], "tipo": f[3],
-                 "skus": f[4], "articulos": f[5], "ingreso": f[6], "km_recorridos": float(f[7] or 0.0)}
+                {
+                    "id": f[0],
+                    "fecha": f[1],
+                    "sg": f[2],
+                    "tipo": f[3],
+                    "skus": f[4],
+                    "articulos": f[5],
+                    "ingreso": f[6],
+                    "km_recorridos": float(f[7] or 0.0),
+                }
                 for f in filas
             ]
 
@@ -499,13 +596,17 @@ class DatabaseManager:
                 if str(p.get("tipo", "")).strip().capitalize() == "Picking":
                     km_nube = 0.0
                 existe = conn.execute(
-                    "SELECT 1 FROM pedidos WHERE sg = ? AND usuario_id = ?", (sg, usuario_id)
+                    "SELECT 1 FROM pedidos WHERE sg = ? AND usuario_id = ?",
+                    (sg, usuario_id),
                 ).fetchone()
                 if not existe:
-                    conn.execute("""
+                    conn.execute(
+                        """
                         INSERT INTO pedidos (fecha, sg, tipo, skus, articulos, ingreso, usuario_id, sincronizado, km_recorridos)
                         VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
-                    """, (p["fecha"], sg, p["tipo"], p["skus"], p["articulos"], p["ingreso"], usuario_id, km_nube))
+                        """,
+                        (p["fecha"], sg, p["tipo"], p["skus"], p["articulos"], p["ingreso"], usuario_id, km_nube),
+                    )
                     importados += 1
             conn.commit()
         return importados
@@ -518,7 +619,7 @@ class DatabaseManager:
         with self.conectar() as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO sesion_local (id, rut, clave) VALUES (1, ?, ?)",
-                (rut, str(clave).strip())
+                (rut, str(clave).strip()),
             )
             conn.commit()
 
