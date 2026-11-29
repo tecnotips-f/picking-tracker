@@ -119,10 +119,7 @@ def main(page: ft.Page):
             permiso_camara = fph.PermissionHandler()
             page.services.append(permiso_camara)
 
-<<<<<<< HEAD
     # Contenedor raíz responsivo con SafeArea (evita cortes con barra de estado arriba y barra de gestos abajo)
-=======
->>>>>>> 5c16095 (Actualiza ficha SG completa y renovacion de token Firebase)
     cuerpo_scroll = ft.Column(
         spacing=10,
         scroll=ft.ScrollMode.ADAPTIVE,
@@ -1729,11 +1726,8 @@ def main(page: ft.Page):
         )
 
         # =================================================================
-<<<<<<< HEAD
         #  OVERLAY PANTALLA COMPLETA DE RUTA OSRM (DESPACHO) - RESPONSIVE
-=======
         #  OVERLAY PANTALLA COMPLETA DE RUTA OSRM (DESPACHO)
->>>>>>> 5c16095 (Actualiza ficha SG completa y renovacion de token Firebase)
         # =================================================================
         lbl_mapa_titulo = ft.Text("Ruta de Despacho", size=16, weight=ft.FontWeight.BOLD, color="white", expand=True)
         lbl_mapa_km = ft.Text("Distancia: 0.0 km", size=20, weight=ft.FontWeight.BOLD, color="#00e676")
@@ -2907,11 +2901,8 @@ def main(page: ft.Page):
             except Exception as ex:
                 mostrar_alerta(f"No se pudo generar el PDF: {ex}", es_error=True, ms=4000)
 
-<<<<<<< HEAD
         # ---- Encabezado responsivo (nunca desborda el borde derecho) ----
-=======
         # ---- Encabezado responsivo ----
->>>>>>> 5c16095 (Actualiza ficha SG completa y renovacion de token Firebase)
         btn_gestion = ft.Button(
             content="⚙️ Gestión",
             bgcolor="#8e24aa",
@@ -2946,7 +2937,6 @@ def main(page: ft.Page):
                 ft.Row(
                     [
                         ft.Icon(ft.Icons.PERSON, size=20, color="#1a237e"),
-<<<<<<< HEAD
                         ft.Text(
                             f"{usuario['nombre']}" + (" (Admin)" if es_admin else ""),
                             size=15,
@@ -2956,20 +2946,15 @@ def main(page: ft.Page):
                             overflow=ft.TextOverflow.ELLIPSIS,
                             expand=True,
                         ),
-=======
                         lbl_nombre_usuario,
->>>>>>> 5c16095 (Actualiza ficha SG completa y renovacion de token Firebase)
                         btn_sync,
                     ],
                     spacing=6,
                     vertical_alignment=ft.CrossAxisAlignment.CENTER,
                 ),
                 ft.Row(
-<<<<<<< HEAD
                     [btn_gestion, btn_consultas, btn_salir],
-=======
                     [btn_gestion, btn_buscar_sg, btn_consultas, btn_salir],
->>>>>>> 5c16095 (Actualiza ficha SG completa y renovacion de token Firebase)
                     spacing=6,
                     wrap=True,
                 ),
