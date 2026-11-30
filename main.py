@@ -1726,7 +1726,6 @@ def main(page: ft.Page):
         )
 
         # =================================================================
-        #  OVERLAY PANTALLA COMPLETA DE RUTA OSRM (DESPACHO) - RESPONSIVE
         #  OVERLAY PANTALLA COMPLETA DE RUTA OSRM (DESPACHO)
         # =================================================================
         lbl_mapa_titulo = ft.Text("Ruta de Despacho", size=16, weight=ft.FontWeight.BOLD, color="white", expand=True)
@@ -2901,7 +2900,6 @@ def main(page: ft.Page):
             except Exception as ex:
                 mostrar_alerta(f"No se pudo generar el PDF: {ex}", es_error=True, ms=4000)
 
-        # ---- Encabezado responsivo (nunca desborda el borde derecho) ----
         # ---- Encabezado responsivo ----
         btn_gestion = ft.Button(
             content="⚙️ Gestión",
@@ -2937,15 +2935,6 @@ def main(page: ft.Page):
                 ft.Row(
                     [
                         ft.Icon(ft.Icons.PERSON, size=20, color="#1a237e"),
-                        ft.Text(
-                            f"{usuario['nombre']}" + (" (Admin)" if es_admin else ""),
-                            size=15,
-                            weight=ft.FontWeight.BOLD,
-                            color="#1a237e",
-                            max_lines=1,
-                            overflow=ft.TextOverflow.ELLIPSIS,
-                            expand=True,
-                        ),
                         lbl_nombre_usuario,
                         btn_sync,
                     ],
@@ -2953,7 +2942,6 @@ def main(page: ft.Page):
                     vertical_alignment=ft.CrossAxisAlignment.CENTER,
                 ),
                 ft.Row(
-                    [btn_gestion, btn_consultas, btn_salir],
                     [btn_gestion, btn_buscar_sg, btn_consultas, btn_salir],
                     spacing=6,
                     wrap=True,
