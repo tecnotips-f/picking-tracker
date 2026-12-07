@@ -1,8 +1,10 @@
 """Cálculo de ingresos por pedido.
 
-Las tarifas vigentes se guardan en la base de datos y solo el administrador puede
-verlas y cambiarlas desde la app. Los valores de abajo son los iniciales / de respaldo.
+Las tarifas estándar se guardan en la base de datos y solo el administrador puede cambiarlas.
+Cada usuario puede ajustar sus propias tarifas de Driver y Shopper (tarifas personales).
+Los valores de abajo son los iniciales / de respaldo.
 """
+from decimal import Decimal, ROUND_HALF_UP
 
 TARIFAS_POR_DEFECTO = {
     # base = monto fijo por pedido; unidad = valor por SKU (Picking) o por artículo/unidad (Driver, Shopper)
@@ -43,3 +45,15 @@ def calcular_ingreso(
         return monto_base + adicional_km
 
     return monto_base
+
+# Retención de impuestos (SII, Chile) sobre el monto bruto. Solo se usa para mostrar y reportar el
+# monto líquido: no se guarda en la base de datos.
+TASA_RETENCION_SII = Decimal("0.1525")
+
+
+def calcular_liquido(bruto) -> tuple[int, int]:
+    """Devuelve (retencion, liquido) en pesos enteros a partir del monto bruto."""
+    bruto_dec = Decimal(str(bruto or 0))
+    retencion = int((bruto_dec * TASA_RETENCION_SII).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+    liquido = int(bruto_dec.quantize(Decimal("1"), rounding=ROUND_HALF_UP)) - retencion
+    return retencion, liquido

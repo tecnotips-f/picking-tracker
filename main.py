@@ -32,7 +32,7 @@ try:
 except ImportError:
     decodificar_code128 = None
 
-from calculator import calcular_ingreso, TARIFA_KM_IDA_DEFECTO, TARIFA_KM_VUELTA_DEFECTO
+from calculator import calcular_ingreso, calcular_liquido, TASA_RETENCION_SII, TARIFA_KM_IDA_DEFECTO, TARIFA_KM_VUELTA_DEFECTO
 from database import DatabaseManager
 from firebase_sync import FirebaseCloudSync
 from pdf_report import generar_pdf_consulta
@@ -49,6 +49,13 @@ try:
 except ImportError:
     fc = None
     fph = None
+
+try:
+    import flet_geolocator as ftg                 # GPS real del teléfono (despacho)
+except ImportError:
+    ftg = None
+
+TIPOS_TARIFA_PERSONAL = ("Driver", "Shopper")     # lo que cada usuario puede ajustar
 
 if platform.system() == "Windows":
     import winsound
@@ -75,7 +82,7 @@ def _obtener_ubicacion_actual_ip():
                 return float(data["lat"]), float(data["lon"]), data.get("city", "Ubicación actual")
     except Exception:
         pass
-    return -33.4489, -70.6693, "Ubicación base"
+    return None
 
 
 def _geocodificar_direccion(direccion):
@@ -105,6 +112,15 @@ def _calcular_mejor_ruta_osrm(lat_ori, lon_ori, lat_dst, lon_dst):
     return None
 
 
+def _combinar_tarifas(estandar, personales):
+    """Tarifas estándar con las personales (Driver / Shopper) encima."""
+    vigentes = {t: dict(v) for t, v in estandar.items()}
+    for tipo in TIPOS_TARIFA_PERSONAL:
+        if tipo in (personales or {}):
+            vigentes[tipo] = dict(personales[tipo])
+    return vigentes
+
+
 def main(page: ft.Page):
     page.title = "Control de Picking"
     page.theme_mode = ft.ThemeMode.LIGHT
@@ -117,9 +133,15 @@ def main(page: ft.Page):
     es_movil = (not page.web) and page.platform in (ft.PagePlatform.ANDROID, ft.PagePlatform.IOS)
     haptic = None
     permiso_camara = None
+    geolocalizador = None
     if es_movil:
         haptic = ft.HapticFeedback()
         page.services.append(haptic)
+        if ftg is not None:
+            geolocalizador = ftg.Geolocator(
+                configuration=ftg.GeolocatorConfiguration(accuracy=ftg.GeolocatorPositionAccuracy.HIGH)
+            )
+            page.services.append(geolocalizador)
         if fph is not None:
             permiso_camara = fph.PermissionHandler()
             page.services.append(permiso_camara)
@@ -493,10 +515,11 @@ def main(page: ft.Page):
             "registros": [],
             "periodo_texto": "",
             "ruta_actual_km": 0.0,
+            "hora_boleta": "",
             "ruta_url_maps": "",
             "ruta_sg_sel": "",
         }
-        tarifas = {"vigentes": db.obtener_tarifas()}
+        tarifas = {"vigentes": db.obtener_tarifas(uid), "estandar": db.obtener_tarifas()}
 
         lbl_nombre_usuario = ft.Text(
             f"{usuario['nombre']}" + (" (Admin)" if es_admin else ""),
@@ -581,6 +604,30 @@ def main(page: ft.Page):
                 except Exception:
                     pass
 
+        def refrescar_tarifas_vigentes():
+            tarifas["vigentes"] = _combinar_tarifas(tarifas["estandar"], db.obtener_tarifas_usuario(uid))
+            actualizar_vista_previa_monto()
+
+        def _sincronizar_tarifas_personales():
+            """Sube las tarifas personales pendientes o, si no hay cambios locales, descarga las de la nube."""
+            if es_admin:
+                return
+            try:
+                if db.tarifas_usuario_pendiente(uid):
+                    propias = db.obtener_tarifas_usuario(uid)
+                    if propias:
+                        ok = cloud.subir_tarifas_usuario(rut_usuario, propias)
+                    else:
+                        ok = cloud.eliminar_tarifas_usuario(rut_usuario)
+                    if ok:
+                        db.marcar_tarifas_usuario_sincronizadas(uid)
+                else:
+                    remotas = cloud.descargar_tarifas_usuario(rut_usuario)
+                    if remotas is not None:
+                        db.reemplazar_tarifas_usuario(uid, remotas)
+            except Exception as ex:
+                print(f"[TARIFAS PERSONALES SYNC ERROR] {ex}")
+
         def _tarea_sincronizar(descargar=False, avisar=False, eliminar_sg=None):
             if estado["sincronizando"]:
                 return
@@ -614,8 +661,9 @@ def main(page: ft.Page):
 
                 tarifas_nube = cloud.descargar_tarifas()
                 if tarifas_nube:
-                    tarifas["vigentes"] = tarifas_nube
-                    actualizar_vista_previa_monto()
+                    tarifas["estandar"] = tarifas_nube
+                _sincronizar_tarifas_personales()
+                refrescar_tarifas_vigentes()
 
                 if es_admin:
                     remotos_u = cloud.listar_todos_usuarios()
@@ -739,6 +787,11 @@ def main(page: ft.Page):
         lbl_titulo_total = ft.Text("INGRESO TOTAL DEL DÍA", size=12, weight=ft.FontWeight.BOLD, color="white")
         lbl_total_dia = ft.Text("$ 0", size=24, weight=ft.FontWeight.BOLD, color="white")
         lbl_conteo_dia = ft.Text("0 pedidos", size=13, color="white")
+        pct_retencion = f"{float(TASA_RETENCION_SII) * 100:.2f}".rstrip("0").rstrip(".").replace(".", ",")
+        lbl_titulo_liquido = ft.Text(f"LÍQUIDO (-{pct_retencion}%)", size=12, weight=ft.FontWeight.BOLD,
+                                     color="#c5cae9", text_align=ft.TextAlign.RIGHT)
+        lbl_liquido_dia = ft.Text("$ 0", size=24, weight=ft.FontWeight.BOLD, color="#a5d6a7",
+                                  text_align=ft.TextAlign.RIGHT)
         lbl_titulo_lista = ft.Text("Pedidos del Día Seleccionado", size=17, weight=ft.FontWeight.BOLD, visible=False)
         lista_pedidos_container = ft.Column(spacing=10)
 
@@ -1769,6 +1822,7 @@ def main(page: ft.Page):
             sg_leido = (res.get("sg") or "").strip()
             skus_leidos = int(res.get("skus") or 0)
             arts_leidos = int(res.get("articulos") or 0)
+            estado["hora_boleta"] = (res.get("hora") or "").strip()
 
             if sg_leido and db.verificar_sg_existente(sg_leido, uid):
                 mostrar_alerta(f"⚠️ El SG '{sg_leido}' ya existe en la base de datos.", es_error=True, ms=3500)
@@ -1778,6 +1832,8 @@ def main(page: ft.Page):
             senal(True)
             if sg_leido:
                 txt_sg.value = sg_leido
+            if res.get("fecha"):
+                txt_fecha.value = res["fecha"]  # fecha de emisión de la boleta
             if skus_leidos > 0:
                 txt_skus.value = str(skus_leidos)
             if arts_leidos > 0:
@@ -1785,7 +1841,7 @@ def main(page: ft.Page):
 
             actualizar_vista_previa_monto()
             mostrar_alerta(
-                f"Boleta leída -> SG: {sg_leido or '-'} | SKUs: {skus_leidos} | Art.: {arts_leidos} (revisa y guarda)",
+                f"Boleta leída -> SG: {sg_leido or '-'} | SKUs: {skus_leidos} | Art.: {arts_leidos} | Hora: {estado['hora_boleta'] or '-'} (revisa y guarda)",
                 es_error=False,
                 ms=4000,
             )
@@ -2379,9 +2435,11 @@ def main(page: ft.Page):
 
             if estado["vista"] == "inicio" or estado["mostrar"]:
                 lbl_total_dia.value = fmt_moneda(total_dinero)
+                lbl_liquido_dia.value = fmt_moneda(calcular_liquido(total_dinero)[1])
                 lbl_conteo_dia.value = f"{len(registros)} pedido(s) registrado(s)"
             else:
                 lbl_total_dia.value = fmt_moneda(0)
+                lbl_liquido_dia.value = fmt_moneda(0)
                 lbl_conteo_dia.value = "0 pedido(s) registrado(s)"
             page.update()
 
@@ -2548,15 +2606,47 @@ def main(page: ft.Page):
                 dd_sg_despacho.value = opciones[0].key
                 txt_sg_despacho_manual.value = opciones[0].key
 
+        async def _obtener_origen_actual():
+            """(lat, lon, nombre) desde el GPS del teléfono. Si no se puede, avisa y devuelve None (no inventa un origen)."""
+            if es_movil:
+                if geolocalizador is None:
+                    mostrar_alerta("Esta versión de la app no incluye el módulo de GPS.", True, 4000)
+                    return None
+                try:
+                    if not await geolocalizador.is_location_service_enabled():
+                        mostrar_alerta("Activa la ubicación (GPS) del teléfono para calcular el despacho.", True, 4000)
+                        return None
+                    permiso = await geolocalizador.request_permission()
+                    if permiso not in (ftg.GeolocatorPermissionStatus.WHILE_IN_USE, ftg.GeolocatorPermissionStatus.ALWAYS):
+                        mostrar_alerta(
+                            "Sin permiso de ubicación. Actívalo en Ajustes > Aplicaciones > Control de Picking.",
+                            True, 4500,
+                        )
+                        return None
+                    pos = await asyncio.wait_for(geolocalizador.get_current_position(), timeout=25)
+                    if pos.latitude is None or pos.longitude is None:
+                        raise ValueError("posición vacía")
+                    return float(pos.latitude), float(pos.longitude), "Ubicación actual (GPS)"
+                except asyncio.TimeoutError:
+                    mostrar_alerta("El GPS tardó demasiado. Sal a un lugar abierto e inténtalo de nuevo.", True, 4000)
+                except Exception as ex:
+                    mostrar_alerta(f"No se pudo leer tu ubicación GPS: {ex}", True, 4000)
+                return None
+
+            # PC / navegador: no hay GPS; se usa la IP (aproximada)
+            origen_ip = await asyncio.to_thread(_obtener_ubicacion_actual_ip)
+            if origen_ip is None:
+                mostrar_alerta("No se pudo obtener tu ubicación actual.", True, 3500)
+                return None
+            mostrar_alerta("Ubicación aproximada por IP (en el teléfono se usa el GPS).", False, 2500)
+            return origen_ip
+
         async def _ejecutar_calculo_ruta(sg_sel, destino_txt):
             try:
-                if es_movil and permiso_camara is not None:
-                    try:
-                        await permiso_camara.request(fph.Permission.LOCATION)
-                    except Exception:
-                        pass
-
-                lat_ori, lon_ori, nombre_ori = await asyncio.to_thread(_obtener_ubicacion_actual_ip)
+                origen = await _obtener_origen_actual()
+                if origen is None:
+                    return
+                lat_ori, lon_ori, nombre_ori = origen
                 geo = await asyncio.to_thread(_geocodificar_direccion, destino_txt)
                 if not geo:
                     mostrar_alerta("No se encontró la dirección ingresada. Agrega comuna o ciudad.", True, 3500)
@@ -2706,25 +2796,101 @@ def main(page: ft.Page):
             on_click=lambda e: seleccionar_subpanel_gestion("usuarios"),
         )
         tab_tarifas_btn = ft.Button(
-            content="💲 Tarifas",
+            content="💲 Tarifas" if es_admin else "💲 Mis tarifas",
             bgcolor="#8e24aa",
             color="white",
             height=36,
-            visible=es_admin,
             on_click=lambda e: seleccionar_subpanel_gestion("tarifas"),
         )
 
         def seleccionar_subpanel_gestion(tab):
             subpanel_despacho.visible = tab == "despacho"
             subpanel_usuarios.visible = (tab == "usuarios") and es_admin
-            subpanel_tarifas.visible = (tab == "tarifas") and es_admin
+            subpanel_tarifas.visible = tab == "tarifas"
             if tab == "despacho":
                 renderizar_despacho()
             elif tab == "usuarios" and es_admin:
                 renderizar_usuarios()
-            elif tab == "tarifas" and es_admin:
-                renderizar_tarifas()
+            elif tab == "tarifas":
+                if es_admin:
+                    renderizar_tarifas()
+                else:
+                    renderizar_tarifas_usuario()
             page.update()
+
+        def renderizar_tarifas_usuario():
+            std = tarifas["estandar"]
+            vig = tarifas["vigentes"]
+            detalle = {"Driver": "por artículo", "Shopper": "por unidad"}
+            campos, filas, referencias = {}, [], []
+            for tipo in TIPOS_TARIFA_PERSONAL:
+                t = vig[tipo]
+                e = std.get(tipo, t)
+                tf_base = ft.TextField(label=f"{tipo}: base ($)", value=f"{t['base']:g}",
+                                       keyboard_type=ft.KeyboardType.NUMBER, expand=True)
+                tf_unidad = ft.TextField(label=f"{tipo}: {detalle[tipo]} ($)", value=f"{t['unidad']:g}",
+                                         keyboard_type=ft.KeyboardType.NUMBER, expand=True)
+                campos[tipo] = (tf_base, tf_unidad)
+                filas.append(ft.Row([tf_base, tf_unidad], spacing=8))
+                referencias.append(
+                    ft.Text(f"Estándar {tipo}: base {fmt_moneda(e['base'])} · {detalle[tipo]} {fmt_moneda(e['unidad'])}",
+                            size=12, color="#666666")
+                )
+
+            km_t = std.get("Kilometro", {"base": TARIFA_KM_IDA_DEFECTO, "unidad": TARIFA_KM_VUELTA_DEFECTO})
+
+            def guardar_mis_tarifas(e):
+                if not sesion_activa():
+                    return
+                try:
+                    nuevas = {
+                        tipo: {"base": float((b.value or "").strip().replace(",", ".")),
+                               "unidad": float((u.value or "").strip().replace(",", "."))}
+                        for tipo, (b, u) in campos.items()
+                    }
+                except ValueError:
+                    mostrar_alerta("Revisa que todos los montos sean números.", es_error=True)
+                    return
+                ok, mensaje = db.guardar_tarifas_usuario(uid, nuevas)
+                if ok:
+                    refrescar_tarifas_vigentes()
+                    lanzar_sincronizacion()
+                mostrar_alerta(mensaje, es_error=not ok)
+
+            def restablecer_mis_tarifas(e):
+                if not sesion_activa():
+                    return
+                ok, mensaje = db.restablecer_tarifas_usuario(uid)
+                if ok:
+                    refrescar_tarifas_vigentes()
+                    lanzar_sincronizacion()
+                    renderizar_tarifas_usuario()
+                    try:
+                        page.update()
+                    except Exception:
+                        pass
+                mostrar_alerta(mensaje, es_error=not ok)
+
+            subpanel_tarifas.controls = [
+                ft.Text("Mis tarifas", size=15, weight=ft.FontWeight.BOLD, color="#1a237e"),
+                ft.Text(
+                    "Ajusta tu base y el valor por unidad de Driver y Shopper si corresponde. "
+                    "Solo se usan para calcular tus ingresos estimados. Los pedidos ya guardados no cambian "
+                    "(si editas uno, su ingreso se recalcula con las tarifas vigentes).",
+                    size=12, color="#666666",
+                ),
+                *filas,
+                *referencias,
+                ft.Text(
+                    f"Km ida/vuelta: {fmt_moneda(km_t['base'])} + {fmt_moneda(km_t['unidad'])} "
+                    "(los define el administrador).",
+                    size=12, color="#666666",
+                ),
+                ft.Button(content="GUARDAR MIS TARIFAS", bgcolor="#8e24aa", color="white", height=44,
+                          on_click=guardar_mis_tarifas),
+                ft.Button(content="RESTABLECER A ESTÁNDAR", bgcolor="#757575", color="white", height=40,
+                          on_click=restablecer_mis_tarifas),
+            ]
 
         def cambiar_estado_usuario(usuario_id, activar):
             u_obj = db.obtener_usuario(usuario_id)
@@ -2842,10 +3008,10 @@ def main(page: ft.Page):
                     return
                 ok, mensaje = db.guardar_tarifas(uid, nuevas)
                 if ok:
-                    tarifas["vigentes"] = db.obtener_tarifas()
+                    tarifas["estandar"] = db.obtener_tarifas()
                     if cloud.id_token:
-                        cloud.subir_tarifas(tarifas["vigentes"])
-                    actualizar_vista_previa_monto()
+                        cloud.subir_tarifas(tarifas["estandar"])
+                    refrescar_tarifas_vigentes()
                 mostrar_alerta(mensaje, es_error=not ok)
 
             subpanel_tarifas.controls = [
@@ -2922,7 +3088,9 @@ def main(page: ft.Page):
                 return
 
             ingreso = calcular_monto(rg_tipo.value, skus, arts, km_recorridos=0.0)
-            db.insertar_pedido(fecha_val, sg_val, rg_tipo.value, skus, arts, ingreso, uid, sincronizado=0, km_recorridos=0.0)
+            db.insertar_pedido(fecha_val, sg_val, rg_tipo.value, skus, arts, ingreso, uid, sincronizado=0, km_recorridos=0.0,
+                               hora=estado.get("hora_boleta", ""))
+            estado["hora_boleta"] = ""
 
             txt_sg.value = ""
             txt_skus.value = ""
@@ -3059,8 +3227,18 @@ def main(page: ft.Page):
             bgcolor="#1a237e",
             content=ft.Column([
                 lbl_titulo_total,
-                lbl_total_dia,
-                lbl_conteo_dia
+                ft.Row(
+                    [
+                        ft.Column([lbl_total_dia, lbl_conteo_dia], spacing=4, expand=True),
+                        ft.Column(
+                            [lbl_titulo_liquido, lbl_liquido_dia],
+                            spacing=4,
+                            horizontal_alignment=ft.CrossAxisAlignment.END,
+                        ),
+                    ],
+                    spacing=8,
+                    vertical_alignment=ft.CrossAxisAlignment.END,
+                ),
             ], spacing=4)
         )
 

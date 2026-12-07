@@ -4,6 +4,8 @@ from datetime import datetime
 from pathlib import Path
 from fpdf import FPDF
 
+from calculator import calcular_liquido, TASA_RETENCION_SII
+
 
 def _fmt_moneda(valor):
     return f"$ {float(valor):,.0f}".replace(",", ".")
@@ -73,6 +75,23 @@ def _deducir_tarifas_fila(tipo, skus, arts, ingreso, km_recorridos, tarifas_vige
     return base_aplicada, etiqueta_cant, km_val, ingreso_val
 
 
+# (clave, título, ancho mm, alineación). Suma de anchos = 273 mm (A4 horizontal con márgenes de 12 mm)
+COLUMNAS = [
+    ("n", "N", 12, "C"),
+    ("fecha", "Fecha", 23, "C"),
+    ("hora", "Hora", 14, "C"),
+    ("sg", "SG", 35, "L"),
+    ("tipo", "Tipo", 22, "C"),
+    ("skus", "SKUs", 16, "R"),
+    ("cant", "Cant.", 18, "R"),
+    ("km", "Km", 18, "R"),
+    ("base", "Tarifa Base", 30, "R"),
+    ("detalle", "Detalle Variable / Ruta", 49, "R"),
+    ("total", "Total", 36, "R"),
+]
+ANCHO = {clave: ancho for clave, _t, ancho, _a in COLUMNAS}
+
+
 class _ReportePDF(FPDF):
     def __init__(self, titulo_periodo, usuario):
         super().__init__(orientation="L", unit="mm", format="A4")
@@ -102,25 +121,8 @@ class _ReportePDF(FPDF):
         self.set_fill_color(26, 35, 126)
         self.set_text_color(255, 255, 255)
         self.set_font("Helvetica", "B", 9)
-
-        # Suma anchos = 273 mm
-        anchos = [12, 23, 35, 22, 16, 18, 18, 30, 63, 36]
-        titulos = [
-            "N",
-            "Fecha",
-            "SG",
-            "Tipo",
-            "SKUs",
-            "Cant.",
-            "Km",
-            "Tarifa Base",
-            "Detalle Variable / Ruta",
-            "Total",
-        ]
-        alineaciones = ["C", "C", "L", "C", "R", "R", "R", "R", "R", "R"]
-
-        for w, titulo, al in zip(anchos, titulos, alineaciones):
-            self.cell(w, 8, titulo, border=1, align=al, fill=True)
+        for _clave, titulo, ancho, al in COLUMNAS:
+            self.cell(ancho, 8, titulo, border=1, align=al, fill=True)
         self.ln()
 
     def footer(self):
@@ -131,6 +133,11 @@ class _ReportePDF(FPDF):
 
 
 def generar_pdf_consulta(registros, usuario, titulo_periodo, tarifas_vigentes):
+    """
+    registros: filas de DatabaseManager.obtener_pedidos_por_rango:
+    (id, fecha, sg, tipo, skus, articulos, ingreso, km, sincronizado, hora)
+    Las filas sin km (índice 7) o sin hora (índice 9) también se aceptan.
+    """
     if not registros:
         return None
 
@@ -140,7 +147,6 @@ def generar_pdf_consulta(registros, usuario, titulo_periodo, tarifas_vigentes):
     pdf.alias_nb_pages()
     pdf.add_page()
 
-    anchos = [12, 23, 35, 22, 16, 18, 18, 30, 63, 36]
     total_pedidos = len(registros)
     suma_skus = 0
     suma_cantidades = 0
@@ -152,7 +158,8 @@ def generar_pdf_consulta(registros, usuario, titulo_periodo, tarifas_vigentes):
 
     for idx, fila in enumerate(registros):
         fecha, sg, tipo, skus, arts, ingreso = fila[1], fila[2], fila[3], fila[4], fila[5], fila[6]
-        km_reg = float(fila[7]) if len(fila) > 7 else 0.0
+        km_reg = float(fila[7] or 0.0) if len(fila) > 7 else 0.0
+        hora = str(fila[9] or "").strip() if len(fila) > 9 else ""
         consecutivo = total_pedidos - idx
 
         skus_int = int(skus or 0)
@@ -166,41 +173,56 @@ def generar_pdf_consulta(registros, usuario, titulo_periodo, tarifas_vigentes):
         suma_km += km_val
         suma_total += total_fila
 
-        fill = idx % 2 == 1
-        if fill:
+        if idx % 2 == 1:
             pdf.set_fill_color(240, 242, 250)
+            fill = True
         else:
             pdf.set_fill_color(255, 255, 255)
+            fill = False
 
-        valores = [
-            str(consecutivo),
-            str(fecha),
-            str(sg),
-            str(tipo).capitalize(),
-            str(skus_int),
-            str(arts_int),
-            f"{km_val:g}" if km_val > 0 else "0",
-            _fmt_moneda(base_ap),
-            detalle_var,
-            _fmt_moneda(total_fila),
-        ]
-        alineaciones = ["C", "C", "L", "C", "R", "R", "R", "R", "R", "R"]
-
-        for w, val, al in zip(anchos, valores, alineaciones):
-            pdf.cell(w, 7, val, border=1, align=al, fill=fill)
+        valores = {
+            "n": str(consecutivo),
+            "fecha": str(fecha),
+            "hora": hora or "-",
+            "sg": str(sg),
+            "tipo": str(tipo).capitalize(),
+            "skus": str(skus_int),
+            "cant": str(arts_int),
+            "km": f"{km_val:g}" if km_val > 0 else "0",
+            "base": _fmt_moneda(base_ap),
+            "detalle": detalle_var,
+            "total": _fmt_moneda(total_fila),
+        }
+        for clave, _titulo, ancho, al in COLUMNAS:
+            pdf.cell(ancho, 7, valores[clave], border=1, align=al, fill=fill)
         pdf.ln()
 
     pdf.set_font("Helvetica", "B", 9)
     pdf.set_fill_color(224, 231, 255)
     pdf.set_text_color(26, 35, 126)
 
-    ancho_etiqueta_pedidos = anchos[0] + anchos[1] + anchos[2] + anchos[3]
+    ancho_etiqueta_pedidos = ANCHO["n"] + ANCHO["fecha"] + ANCHO["hora"] + ANCHO["sg"] + ANCHO["tipo"]
     pdf.cell(ancho_etiqueta_pedidos, 8, f"TOTAL PEDIDOS: {total_pedidos}", border=1, align="L", fill=True)
-    pdf.cell(anchos[4], 8, str(suma_skus), border=1, align="R", fill=True)
-    pdf.cell(anchos[5], 8, str(suma_cantidades), border=1, align="R", fill=True)
-    pdf.cell(anchos[6], 8, f"{suma_km:g}", border=1, align="R", fill=True)
-    pdf.cell(anchos[7] + anchos[8], 8, "TOTAL GENERAL:", border=1, align="R", fill=True)
-    pdf.cell(anchos[9], 8, _fmt_moneda(suma_total), border=1, align="R", fill=True)
+    pdf.cell(ANCHO["skus"], 8, str(suma_skus), border=1, align="R", fill=True)
+    pdf.cell(ANCHO["cant"], 8, str(suma_cantidades), border=1, align="R", fill=True)
+    pdf.cell(ANCHO["km"], 8, f"{suma_km:g}", border=1, align="R", fill=True)
+    pdf.cell(ANCHO["base"] + ANCHO["detalle"], 8, "TOTAL GENERAL:", border=1, align="R", fill=True)
+    pdf.cell(ANCHO["total"], 8, _fmt_moneda(suma_total), border=1, align="R", fill=True)
+    pdf.ln()
+
+    # Retención SII y monto líquido (solo informativo: no se guarda en la base de datos)
+    retencion, liquido = calcular_liquido(suma_total)
+    pct = f"{float(TASA_RETENCION_SII) * 100:.2f}".rstrip("0").rstrip(".").replace(".", ",")
+    ancho_etiqueta_total = sum(ancho for _c, _t, ancho, _a in COLUMNAS) - ANCHO["total"]
+    pdf.set_fill_color(255, 255, 255)
+    pdf.set_text_color(60, 60, 60)
+    pdf.cell(ancho_etiqueta_total, 7, f"RETENCIÓN SII ({pct}%):", border=1, align="R", fill=True)
+    pdf.cell(ANCHO["total"], 7, "- " + _fmt_moneda(retencion), border=1, align="R", fill=True)
+    pdf.ln()
+    pdf.set_fill_color(200, 230, 201)
+    pdf.set_text_color(27, 94, 32)
+    pdf.cell(ancho_etiqueta_total, 8, "TOTAL LÍQUIDO:", border=1, align="R", fill=True)
+    pdf.cell(ANCHO["total"], 8, _fmt_moneda(liquido), border=1, align="R", fill=True)
     pdf.ln()
 
     carpeta = _obtener_carpeta_salida()

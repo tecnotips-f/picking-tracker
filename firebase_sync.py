@@ -232,6 +232,58 @@ class FirebaseCloudSync:
         except Exception:
             return None
 
+    # -------------------- TARIFAS PERSONALES (Driver / Shopper) --------------------
+    def subir_tarifas_usuario(self, rut: str, tarifas: dict) -> bool:
+        if not self.id_token:
+            return False
+        url = f"{FIRESTORE_BASE_URL}/usuarios/{rut.lower()}/config/tarifas"
+        fields = {}
+        for tipo in ("Driver", "Shopper"):
+            vals = tarifas.get(tipo)
+            if vals:
+                fields[f"{tipo}_base"] = {"doubleValue": float(vals["base"])}
+                fields[f"{tipo}_unidad"] = {"doubleValue": float(vals["unidad"])}
+        try:
+            resp = self._request("PATCH", url, json_body={"fields": fields})
+            return resp is not None and resp.status_code == 200
+        except Exception:
+            return False
+
+    def descargar_tarifas_usuario(self, rut: str) -> dict | None:
+        """{} si el usuario no tiene tarifas propias; None si hubo un error (no tocar lo local)."""
+        if not self.id_token:
+            return None
+        url = f"{FIRESTORE_BASE_URL}/usuarios/{rut.lower()}/config/tarifas"
+        try:
+            resp = self._request("GET", url)
+            if resp is None:
+                return None
+            if resp.status_code == 404:
+                return {}
+            if resp.status_code != 200:
+                return None
+            f = resp.json().get("fields", {})
+            resultado = {}
+            for tipo in ("Driver", "Shopper"):
+                if f"{tipo}_base" in f and f"{tipo}_unidad" in f:
+                    resultado[tipo] = {
+                        "base": _leer_numero_firestore(f[f"{tipo}_base"], 0.0),
+                        "unidad": _leer_numero_firestore(f[f"{tipo}_unidad"], 0.0),
+                    }
+            return resultado
+        except Exception:
+            return None
+
+    def eliminar_tarifas_usuario(self, rut: str) -> bool:
+        if not self.id_token:
+            return False
+        url = f"{FIRESTORE_BASE_URL}/usuarios/{rut.lower()}/config/tarifas"
+        try:
+            resp = self._request("DELETE", url)
+            return resp is not None and resp.status_code in (200, 404)
+        except Exception:
+            return False
+
     # -------------------- PEDIDOS --------------------
     def subir_pedido(self, rut: str, pedido: dict) -> bool:
         if not self.id_token:
@@ -241,6 +293,7 @@ class FirebaseCloudSync:
         doc = {
             "fields": {
                 "fecha": {"stringValue": str(pedido["fecha"])},
+                "hora": {"stringValue": str(pedido.get("hora", "") or "")},
                 "sg": {"stringValue": str(pedido["sg"])},
                 "tipo": {"stringValue": str(pedido["tipo"])},
                 "skus": {"integerValue": str(int(pedido["skus"]))},
@@ -280,6 +333,7 @@ class FirebaseCloudSync:
                 f = d.get("fields", {})
                 resultado.append({
                     "fecha": f.get("fecha", {}).get("stringValue", ""),
+                    "hora": f.get("hora", {}).get("stringValue", ""),
                     "sg": f.get("sg", {}).get("stringValue", ""),
                     "tipo": f.get("tipo", {}).get("stringValue", "Picking"),
                     "skus": int(_leer_numero_firestore(f.get("skus", {}), 0.0)),

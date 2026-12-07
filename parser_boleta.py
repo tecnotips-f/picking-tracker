@@ -205,18 +205,32 @@ def extraer_datos_boleta(texto_ocr: str) -> dict:
         dd, mm, yyyy = m_fecha.groups()
         fecha_boleta = f"{yyyy}-{mm}-{dd}"
 
+    # 5. Hora de emisión (HH:MM)
+    hora_boleta = ""
+    m_hora = (
+        # "HORA: 11:15" (tolera H0RA y separadores . o :)
+        re.search(r"\bH[O0]RA\s*[:;\-]?\s*(\d{1,2})\s*[:.]\s*(\d{2})", texto_norm, re.IGNORECASE)
+        # Respaldo: línea del pie "05.12.26 11:15 AC-00"
+        or re.search(r"\b\d{2}\.\d{2}\.\d{2}\s+(\d{1,2})\s*[:.]\s*(\d{2})\b", texto_norm)
+    )
+    if m_hora:
+        hh, mi = int(m_hora.group(1)), int(m_hora.group(2))
+        if hh < 24 and mi < 60:
+            hora_boleta = f"{hh:02d}:{mi:02d}"
+
     return {
         "sg": sg,
         "skus": skus,
         "articulos": articulos,
         "fecha": fecha_boleta,
+        "hora": hora_boleta,
     }
 
 
 def analizar_imagen_boleta(ruta_o_bytes, api_key: str | None = None) -> tuple[bool, dict | str]:
     """
     Flujo completo: procesa la imagen de la boleta con OCR y devuelve
-    (True, {'sg': ..., 'skus': ..., 'articulos': ..., 'fecha': ..., 'texto_crudo': ...})
+    (True, {'sg': ..., 'skus': ..., 'articulos': ..., 'fecha': ..., 'hora': ..., 'texto_crudo': ...})
     o (False, mensaje_error).
     """
     ok, resultado = ocr_imagen_boleta(ruta_o_bytes, api_key=api_key)
