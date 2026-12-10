@@ -1,5 +1,6 @@
 import os
 import platform
+import re
 from datetime import datetime
 from pathlib import Path
 from fpdf import FPDF
@@ -77,19 +78,49 @@ def _deducir_tarifas_fila(tipo, skus, arts, ingreso, km_recorridos, tarifas_vige
 
 # (clave, título, ancho mm, alineación). Suma de anchos = 273 mm (A4 horizontal con márgenes de 12 mm)
 COLUMNAS = [
-    ("n", "N", 12, "C"),
-    ("fecha", "Fecha", 23, "C"),
-    ("hora", "Hora", 14, "C"),
-    ("sg", "SG", 35, "L"),
-    ("tipo", "Tipo", 22, "C"),
-    ("skus", "SKUs", 16, "R"),
-    ("cant", "Cant.", 18, "R"),
-    ("km", "Km", 18, "R"),
-    ("base", "Tarifa Base", 30, "R"),
-    ("detalle", "Detalle Variable / Ruta", 49, "R"),
-    ("total", "Total", 36, "R"),
+    ("n", "N", 10, "C"),
+    ("fecha", "Fecha", 22, "C"),
+    ("hora", "Hora", 13, "C"),
+    ("sg", "SG", 66, "L"),
+    ("tipo", "Tipo", 20, "C"),
+    ("skus", "SKUs", 14, "R"),
+    ("cant", "Cant.", 14, "R"),
+    ("km", "Km", 12, "R"),
+    ("base", "Tarifa Base", 24, "R"),
+    ("detalle", "Detalle Variable / Ruta", 44, "R"),
+    ("total", "Total", 34, "R"),
 ]
 ANCHO = {clave: ancho for clave, _t, ancho, _a in COLUMNAS}
+
+ALTO_FILA_MIN = 7.0    # mm, fila de una sola línea
+ALTO_LINEA_SG = 4.2    # mm por línea cuando el SG se parte en varias
+
+
+def _partir_texto(pdf, texto, ancho_util):
+    """
+    Parte el texto en líneas que quepan en ancho_util (mm). Prefiere cortar después de un guion
+    y, si un tramo sigue siendo demasiado largo, lo corta por caracteres.
+    """
+    if pdf.get_string_width(texto) <= ancho_util:
+        return [texto]
+    lineas, actual = [], ""
+    for tramo in re.split(r"(?<=-)", texto):
+        if pdf.get_string_width(actual + tramo) <= ancho_util:
+            actual += tramo
+            continue
+        if actual:
+            lineas.append(actual)
+            actual = ""
+        while pdf.get_string_width(tramo) > ancho_util and len(tramo) > 1:
+            n = len(tramo)
+            while n > 1 and pdf.get_string_width(tramo[:n]) > ancho_util:
+                n -= 1
+            lineas.append(tramo[:n])
+            tramo = tramo[n:]
+        actual = tramo
+    if actual:
+        lineas.append(actual)
+    return lineas or [texto]
 
 
 class _ReportePDF(FPDF):
@@ -173,6 +204,14 @@ def generar_pdf_consulta(registros, usuario, titulo_periodo, tarifas_vigentes):
         suma_km += km_val
         suma_total += total_fila
 
+        # El SG puede ser largo: si no cabe en su celda se reparte en varias líneas dentro de la misma celda
+        lineas_sg = _partir_texto(pdf, str(sg), ANCHO["sg"] - 2)
+        alto_fila = max(ALTO_FILA_MIN, len(lineas_sg) * ALTO_LINEA_SG + 2.8)
+        if pdf.will_page_break(alto_fila):
+            pdf.add_page()
+            pdf.set_font("Helvetica", "", 8.5)
+        pdf.set_text_color(20, 20, 20)
+
         if idx % 2 == 1:
             pdf.set_fill_color(240, 242, 250)
             fill = True
@@ -194,8 +233,17 @@ def generar_pdf_consulta(registros, usuario, titulo_periodo, tarifas_vigentes):
             "total": _fmt_moneda(total_fila),
         }
         for clave, _titulo, ancho, al in COLUMNAS:
-            pdf.cell(ancho, 7, valores[clave], border=1, align=al, fill=fill)
-        pdf.ln()
+            if clave == "sg":
+                x, y = pdf.get_x(), pdf.get_y()
+                pdf.rect(x, y, ancho, alto_fila, style="DF" if fill else "D")
+                y_texto = y + (alto_fila - len(lineas_sg) * ALTO_LINEA_SG) / 2
+                for i, linea in enumerate(lineas_sg):
+                    pdf.set_xy(x, y_texto + i * ALTO_LINEA_SG)
+                    pdf.cell(ancho, ALTO_LINEA_SG, linea, align="L")
+                pdf.set_xy(x + ancho, y)
+            else:
+                pdf.cell(ancho, alto_fila, valores[clave], border=1, align=al, fill=fill)
+        pdf.ln(alto_fila)
 
     pdf.set_font("Helvetica", "B", 9)
     pdf.set_fill_color(224, 231, 255)
