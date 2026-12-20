@@ -61,26 +61,6 @@ if platform.system() == "Windows":
     import winsound
 
 
-# =====================================================================
-#  SISTEMA DE DISEÑO ("Tecnotips Slate & Indigo")
-# =====================================================================
-COLOR_BG = "#f1f5f9"            # Slate suave de fondo general
-COLOR_SURFACE = "#ffffff"       # Superficie de tarjetas
-COLOR_BORDER = "#e2e8f0"        # Borde sutil de tarjetas
-COLOR_PRIMARY = "#1a237e"       # Indigo corporativo
-COLOR_PRIMARY_SOFT = "#eef2ff"  # Fondo suave para estado activo
-COLOR_ACCENT = "#1d4ed8"        # Azul acción
-COLOR_TEAL = "#0f766e"          # Verde azulado escáner/consultas
-COLOR_PURPLE = "#7e22ce"        # Púrpura gestión
-COLOR_SUCCESS = "#16a34a"       # Verde líquido / sincronizado
-COLOR_SUCCESS_SOFT = "#dcfce7"
-COLOR_WARN = "#d97706"          # Ámbar pendientes
-COLOR_DANGER = "#dc2626"        # Rojo alertas / error
-COLOR_TEXT = "#0f172a"          # Texto principal
-COLOR_MUTED = "#475569"         # Texto secundario
-COLOR_SUBTLE = "#64748b"        # Etiquetas suaves
-
-
 def _decodificar_frame(frame):
     """Lee un código de barras de un fotograma en PC/laptop. Devuelve el texto exacto o None."""
     if zxingcpp is not None:
@@ -141,47 +121,11 @@ def _combinar_tarifas(estandar, personales):
     return vigentes
 
 
-def _card_surface(content, padding=16, expand=False, bgcolor=COLOR_SURFACE, border_color=COLOR_BORDER, radius=14):
-    """Superficie estándar de tarjeta con borde sutil y sombra ligera."""
-    return ft.Container(
-        content=content,
-        padding=padding,
-        border_radius=radius,
-        bgcolor=bgcolor,
-        border=ft.Border.all(1, border_color),
-        expand=expand,
-        shadow=ft.BoxShadow(
-            spread_radius=0,
-            blur_radius=12,
-            color=ft.Colors.with_opacity(0.06, "#0f172a"),
-            offset=ft.Offset(0, 3),
-        ),
-    )
-
-
-def _chip_modalidad(tipo):
-    """Etiqueta tipo pill para identificar PICKING / DRIVER / SHOPPER."""
-    t = str(tipo or "Picking").strip().upper()
-    if t == "DRIVER":
-        bg, fg = "#dbeafe", "#1e40af"
-    elif t == "SHOPPER":
-        bg, fg = "#f3e8ff", "#6b21a8"
-    else:
-        bg, fg = "#e0e7ff", "#1a237e"
-    return ft.Container(
-        content=ft.Text(t, size=10, weight=ft.FontWeight.BOLD, color=fg),
-        bgcolor=bg,
-        padding=ft.Padding.symmetric(horizontal=8, vertical=3),
-        border_radius=10,
-    )
-
-
 def main(page: ft.Page):
     page.title = "Control de Picking"
     page.theme_mode = ft.ThemeMode.LIGHT
     page.padding = 0
     page.scroll = None
-    page.bgcolor = COLOR_BG
 
     db = DatabaseManager()
     cloud = FirebaseCloudSync()
@@ -202,9 +146,8 @@ def main(page: ft.Page):
             permiso_camara = fph.PermissionHandler()
             page.services.append(permiso_camara)
 
-    # Contenedor raíz responsivo con SafeArea (evita cortes con barra de estado arriba y barra de gestos abajo)
     cuerpo_scroll = ft.Column(
-        spacing=12,
+        spacing=10,
         scroll=ft.ScrollMode.AUTO,
         expand=True,
     )
@@ -219,11 +162,11 @@ def main(page: ft.Page):
     page.add(contenedor_safe)
 
     def _ancho_disponible():
-        w = page.width or (360 if es_movil else 1120)
+        w = page.width or (360 if es_movil else 960)
         return max(280, float(w))
 
     def _es_pantalla_angosta():
-        return es_movil or _ancho_disponible() < 780
+        return es_movil or _ancho_disponible() < 640
 
     def senal(ok=True):
         """Aviso al usuario: pitido en Windows y pulso háptico doble en el móvil."""
@@ -258,7 +201,7 @@ def main(page: ft.Page):
         """Muestra notificaciones visuales temporizadas."""
         snack = ft.SnackBar(
             content=ft.Text(mensaje, color="white", weight=ft.FontWeight.BOLD),
-            bgcolor=COLOR_DANGER if es_error else COLOR_SUCCESS,
+            bgcolor="red" if es_error else "green",
             duration=ms,
         )
         try:
@@ -273,7 +216,7 @@ def main(page: ft.Page):
     def ajustar_ancho(e=None):
         ancho = _ancho_disponible()
         angosto = _es_pantalla_angosta()
-        margen_h = 10 if angosto else max(20.0, min(48.0, ancho * 0.04))
+        margen_h = 10 if angosto else max(24.0, ancho * 0.08)
         margen_v = 8 if angosto else 16
         try:
             contenedor_safe.content.padding = ft.Padding.symmetric(horizontal=margen_h, vertical=margen_v)
@@ -291,6 +234,32 @@ def main(page: ft.Page):
 
     page.on_resize = ajustar_ancho
 
+    # ---- Tokens visuales modernos (Control de Picking) ----
+    COLOR_BG = "#f1f5f9"
+    COLOR_CARD = "#ffffff"
+    COLOR_BORDER = "#e2e8f0"
+    COLOR_PRIMARY = "#1e3a8a"
+    COLOR_PRIMARY_DARK = "#0f172a"
+    COLOR_ACCENT = "#0d9488"
+    COLOR_TEXT = "#0f172a"
+    COLOR_MUTED = "#64748b"
+
+    def _card_elevada(contenido, padding=16, bgcolor=None, border_color=None, radius=16):
+        return ft.Container(
+            content=contenido,
+            padding=padding,
+            bgcolor=bgcolor or COLOR_CARD,
+            border_radius=radius,
+            border=ft.Border.all(1, border_color or COLOR_BORDER),
+            shadow=ft.BoxShadow(
+                spread_radius=0,
+                blur_radius=14,
+                color=ft.Colors.with_opacity(0.06, "#0f172a"),
+                offset=ft.Offset(0, 4),
+            ),
+        )
+
+
     # =====================================================================
     #  PANTALLA DE ACCESO
     # =====================================================================
@@ -302,86 +271,72 @@ def main(page: ft.Page):
         ajustes_responsivos["callback"] = None
 
         ancho_ini = _ancho_disponible()
-        ancho_tarjeta = min(420, max(280, ancho_ini - 24))
+        ancho_tarjeta = min(400, max(280, ancho_ini - 24))
         ancho_campo = max(230, ancho_tarjeta - 48)
 
         txt_rut = ft.TextField(
             label="RUT (sin puntos ni guion)",
-            label_style=ft.TextStyle(color=COLOR_PRIMARY, weight=ft.FontWeight.W_600),
+            label_style=ft.TextStyle(color="#0d47a1", weight=ft.FontWeight.BOLD),
             hint_text="Ej: 123456785 o 12345678K",
-            prefix_icon=ft.Icons.BADGE_OUTLINED,
-            color=COLOR_TEXT,
+            color="#000000",
             width=ancho_campo,
             autofocus=not es_movil,
-            border_color="#cbd5e1",
-            focused_border_color=COLOR_PRIMARY,
-            border_radius=10,
+            border_color="#3f51b5",
+            focused_border_color="#1a237e"
         )
         txt_clave = ft.TextField(
             label="Clave (ID Boosmap)",
-            label_style=ft.TextStyle(color=COLOR_PRIMARY, weight=ft.FontWeight.W_600),
-            prefix_icon=ft.Icons.KEY_OUTLINED,
+            label_style=ft.TextStyle(color="#0d47a1", weight=ft.FontWeight.BOLD),
             password=True,
             can_reveal_password=True,
-            color=COLOR_TEXT,
+            color="#000000",
             width=ancho_campo,
-            border_color="#cbd5e1",
-            focused_border_color=COLOR_PRIMARY,
-            border_radius=10,
+            border_color="#3f51b5",
+            focused_border_color="#1a237e"
         )
 
         reg_rut = ft.TextField(
             label="RUT (sin puntos ni guion)",
-            label_style=ft.TextStyle(color=COLOR_PRIMARY, weight=ft.FontWeight.W_600),
+            label_style=ft.TextStyle(color="#0d47a1", weight=ft.FontWeight.BOLD),
             hint_text="Ej: 123456785 o 12345678K",
-            prefix_icon=ft.Icons.BADGE_OUTLINED,
-            color=COLOR_TEXT,
+            color="#000000",
             width=ancho_campo,
-            border_color="#cbd5e1",
-            border_radius=10,
+            border_color="#3f51b5"
         )
         reg_nombre = ft.TextField(
             label="Nombre completo",
-            label_style=ft.TextStyle(color=COLOR_PRIMARY, weight=ft.FontWeight.W_600),
-            prefix_icon=ft.Icons.PERSON_OUTLINE,
-            color=COLOR_TEXT,
+            label_style=ft.TextStyle(color="#0d47a1", weight=ft.FontWeight.BOLD),
+            color="#000000",
             width=ancho_campo,
-            border_color="#cbd5e1",
-            border_radius=10,
+            border_color="#3f51b5"
         )
         reg_correo = ft.TextField(
             label="Correo (opcional)",
-            label_style=ft.TextStyle(color=COLOR_PRIMARY, weight=ft.FontWeight.W_600),
-            prefix_icon=ft.Icons.EMAIL_OUTLINED,
-            color=COLOR_TEXT,
+            label_style=ft.TextStyle(color="#0d47a1", weight=ft.FontWeight.BOLD),
+            color="#000000",
             keyboard_type=ft.KeyboardType.EMAIL,
             width=ancho_campo,
-            border_color="#cbd5e1",
-            border_radius=10,
+            border_color="#3f51b5"
         )
         reg_id = ft.TextField(
             label="ID Boosmap (6 dígitos)",
-            label_style=ft.TextStyle(color=COLOR_PRIMARY, weight=ft.FontWeight.W_600),
-            prefix_icon=ft.Icons.LOCK_OUTLINE,
-            color=COLOR_TEXT,
+            label_style=ft.TextStyle(color="#0d47a1", weight=ft.FontWeight.BOLD),
+            color="#000000",
             password=True,
             can_reveal_password=True,
             keyboard_type=ft.KeyboardType.NUMBER,
             width=ancho_campo,
-            border_color="#cbd5e1",
-            border_radius=10,
+            border_color="#3f51b5"
         )
         reg_id2 = ft.TextField(
             label="Repite tu ID Boosmap",
-            label_style=ft.TextStyle(color=COLOR_PRIMARY, weight=ft.FontWeight.W_600),
-            prefix_icon=ft.Icons.LOCK_OUTLINE,
-            color=COLOR_TEXT,
+            label_style=ft.TextStyle(color="#0d47a1", weight=ft.FontWeight.BOLD),
+            color="#000000",
             password=True,
             can_reveal_password=True,
             keyboard_type=ft.KeyboardType.NUMBER,
             width=ancho_campo,
-            border_color="#cbd5e1",
-            border_radius=10,
+            border_color="#3f51b5"
         )
 
         def entrar(e=None):
@@ -467,57 +422,25 @@ def main(page: ft.Page):
             form_registro.visible = registro
             page.update()
 
-        btn_entrar = ft.FilledButton(
-            content=ft.Text("INICIAR SESIÓN", weight=ft.FontWeight.BOLD),
-            icon=ft.Icons.LOGIN_ROUNDED,
-            style=ft.ButtonStyle(
-                bgcolor=COLOR_PRIMARY,
-                color="white",
-                shape=ft.RoundedRectangleBorder(radius=10),
-            ),
-            height=48,
-            width=ancho_campo,
-            on_click=entrar,
+        btn_entrar = ft.Button(
+            content="INICIAR SESIÓN", bgcolor="#1a237e", color="white", height=48,
+            width=ancho_campo, on_click=entrar
         )
-        btn_ir_reg = ft.OutlinedButton(
-            content=ft.Text("Solicitar cuenta nueva"),
-            icon=ft.Icons.PERSON_ADD_ALT_1_ROUNDED,
-            style=ft.ButtonStyle(
-                color=COLOR_PRIMARY,
-                side=ft.BorderSide(1, "#cbd5e1"),
-                shape=ft.RoundedRectangleBorder(radius=10),
-            ),
-            height=42,
-            width=ancho_campo,
-            on_click=lambda e: ir_a(registro=True),
+        btn_ir_reg = ft.Button(
+            content="Solicitar cuenta nueva", bgcolor="#3f51b5", color="white", height=40,
+            width=ancho_campo, on_click=lambda e: ir_a(registro=True)
         )
-        btn_enviar_reg = ft.FilledButton(
-            content=ft.Text("ENVIAR SOLICITUD", weight=ft.FontWeight.BOLD),
-            icon=ft.Icons.SEND_ROUNDED,
-            style=ft.ButtonStyle(
-                bgcolor=COLOR_TEAL,
-                color="white",
-                shape=ft.RoundedRectangleBorder(radius=10),
-            ),
-            height=48,
-            width=ancho_campo,
-            on_click=registrar,
+        btn_enviar_reg = ft.Button(
+            content="ENVIAR SOLICITUD", bgcolor="#0d9488", color="white", height=48,
+            width=ancho_campo, on_click=registrar
         )
-        btn_volver_login = ft.OutlinedButton(
-            content=ft.Text("Ya tengo cuenta"),
-            icon=ft.Icons.ARROW_BACK_ROUNDED,
-            style=ft.ButtonStyle(
-                color=COLOR_PRIMARY,
-                side=ft.BorderSide(1, "#cbd5e1"),
-                shape=ft.RoundedRectangleBorder(radius=10),
-            ),
-            height=42,
-            width=ancho_campo,
-            on_click=lambda e: ir_a(registro=False),
+        btn_volver_login = ft.Button(
+            content="Ya tengo cuenta", bgcolor="#3f51b5", color="white", height=40,
+            width=ancho_campo, on_click=lambda e: ir_a(registro=False)
         )
         txt_aviso_reg = ft.Text(
             "El administrador debe activar tu cuenta antes de que puedas ingresar.",
-            size=12, color=COLOR_MUTED, width=ancho_campo, text_align=ft.TextAlign.CENTER,
+            size=12, color="#000000", width=ancho_campo, weight=ft.FontWeight.W_500
         )
 
         form_login = ft.Column(
@@ -529,12 +452,12 @@ def main(page: ft.Page):
                 btn_ir_reg,
             ],
             horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-            spacing=12,
+            spacing=12
         )
 
         form_registro = ft.Column(
             [
-                ft.Text("Solicitar cuenta", size=18, weight=ft.FontWeight.BOLD, color=COLOR_PRIMARY),
+                ft.Text("Solicitar cuenta", size=18, weight=ft.FontWeight.BOLD, color="#1a237e"),
                 reg_rut, reg_nombre, reg_correo, reg_id, reg_id2,
                 txt_aviso_reg,
                 ft.Container(height=4),
@@ -543,40 +466,79 @@ def main(page: ft.Page):
             ],
             visible=False,
             horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-            spacing=10,
+            spacing=10
         )
 
-        logo_login = ft.Container(
-            width=60,
-            height=60,
-            border_radius=16,
-            bgcolor=COLOR_PRIMARY,
-            alignment=ft.Alignment(0, 0),
-            content=ft.Icon(ft.Icons.INVENTORY_2_ROUNDED, size=32, color="white"),
-        )
-
-        tarjeta_login = _card_surface(
-            ft.Column(
+        banner_login = ft.Container(
+            width=ancho_tarjeta,
+            padding=ft.Padding.symmetric(horizontal=20, vertical=22),
+            border_radius=ft.BorderRadius.only(top_left=20, top_right=20),
+            gradient=ft.LinearGradient(
+                begin=ft.Alignment(-1, -1),
+                end=ft.Alignment(1, 1),
+                colors=["#0f172a", "#1e3a8a", "#0d9488"],
+            ),
+            content=ft.Column(
                 [
-                    logo_login,
-                    ft.Text("Control de Picking", size=24, weight=ft.FontWeight.BOLD, color=COLOR_TEXT),
-                    ft.Text("Ingresa con tu RUT y tu ID Boosmap.", size=13, color=COLOR_MUTED),
-                    ft.Divider(height=10, color="transparent"),
-                    form_login,
-                    form_registro,
+                    ft.Container(
+                        width=54,
+                        height=54,
+                        border_radius=16,
+                        bgcolor=ft.Colors.with_opacity(0.18, "#ffffff"),
+                        alignment=ft.Alignment(0, 0),
+                        content=ft.Icon(ft.Icons.INVENTORY_2_ROUNDED, size=30, color="#ffffff"),
+                    ),
+                    ft.Text("Control de Picking", size=24, weight=ft.FontWeight.BOLD, color="#ffffff"),
+                    ft.Text(
+                        "Acceso seguro con tu RUT y clave ID Boosmap",
+                        size=12,
+                        color="#cbd5e1",
+                        weight=ft.FontWeight.W_500,
+                    ),
                 ],
                 horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-                spacing=8,
+                spacing=6,
                 tight=True,
             ),
-            padding=24,
-            radius=18,
         )
-        tarjeta_login.width = ancho_tarjeta
+
+        tarjeta_login = ft.Container(
+            content=ft.Column(
+                [
+                    banner_login,
+                    ft.Container(
+                        padding=22,
+                        content=ft.Column(
+                            [
+                                form_login,
+                                form_registro,
+                            ],
+                            horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                            spacing=10,
+                            tight=True,
+                        ),
+                    ),
+                ],
+                horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                spacing=0,
+                tight=True,
+            ),
+            padding=0,
+            border_radius=20,
+            bgcolor="#ffffff",
+            border=ft.Border.all(1, "#e2e8f0"),
+            shadow=ft.BoxShadow(
+                spread_radius=0,
+                blur_radius=28,
+                color=ft.Colors.with_opacity(0.14, "#0f172a"),
+                offset=ft.Offset(0, 10),
+            ),
+            width=ancho_tarjeta,
+        )
 
         def _recalcular_login(w, angosto):
-            w_tarj = min(420, max(270, w - 24))
-            w_cmp = max(220, w_tarj - 48)
+            w_tarj = min(400, max(270, w - 24))
+            w_cmp = max(220, w_tarj - 44)
             tarjeta_login.width = w_tarj
             tarjeta_login.padding = 18 if angosto else 26
             for ctrl in (txt_rut, txt_clave, reg_rut, reg_nombre, reg_correo, reg_id, reg_id2,
@@ -585,12 +547,12 @@ def main(page: ft.Page):
 
         ajustes_responsivos["callback"] = _recalcular_login
 
-        page.bgcolor = COLOR_BG
+        page.bgcolor = "#eef2ff"
         cuerpo_scroll.controls.append(
             ft.Container(
                 content=tarjeta_login,
                 alignment=ft.Alignment(0, 0),
-                padding=ft.Padding.symmetric(vertical=24),
+                padding=ft.Padding.symmetric(vertical=12),
             )
         )
         ajustar_ancho()
@@ -627,31 +589,22 @@ def main(page: ft.Page):
 
         lbl_nombre_usuario = ft.Text(
             f"{usuario['nombre']}" + (" (Admin)" if es_admin else ""),
-            size=12,
-            weight=ft.FontWeight.W_500,
-            color=COLOR_MUTED,
+            size=15,
+            weight=ft.FontWeight.BOLD,
+            color="#1a237e",
             max_lines=1,
             overflow=ft.TextOverflow.ELLIPSIS,
+            expand=True,
         )
 
         # ---- Indicador minimalista de nube (Rojo / Naranja / Verde) ----
-        icono_nube = ft.Icon(ft.Icons.CLOUD_DONE_ROUNDED, color=COLOR_SUCCESS, size=17)
-        txt_nube_label = ft.Text("Nube", color=COLOR_SUCCESS, size=12, weight=ft.FontWeight.W_600)
-        txt_pend_badge = ft.Text("", color="white", size=10, weight=ft.FontWeight.BOLD, visible=False)
-        badge_num_nube = ft.Container(
-            content=txt_pend_badge,
-            bgcolor=COLOR_WARN,
-            padding=ft.Padding.symmetric(horizontal=5, vertical=1),
-            border_radius=8,
-            visible=False,
-        )
+        icono_nube = ft.Icon(ft.Icons.CLOUD_DONE, color="white", size=18)
+        txt_pend_badge = ft.Text("", color="white", size=11, weight=ft.FontWeight.BOLD, visible=False)
         btn_sync = ft.Container(
-            content=ft.Row([icono_nube, txt_nube_label, badge_num_nube], spacing=5, tight=True,
-                           vertical_alignment=ft.CrossAxisAlignment.CENTER),
-            bgcolor=COLOR_SUCCESS_SOFT,
-            border=ft.Border.all(1, "#bbf7d0"),
-            padding=ft.Padding.symmetric(horizontal=10, vertical=6),
-            border_radius=20,
+            content=ft.Row([icono_nube, txt_pend_badge], spacing=3, tight=True),
+            bgcolor="#c62828",
+            padding=ft.Padding.symmetric(horizontal=9, vertical=6),
+            border_radius=16,
             ink=True,
             tooltip="Estado de sincronización (toca para sincronizar)",
             on_click=lambda e: lanzar_sincronizacion(descargar=True, avisar=True),
@@ -659,39 +612,21 @@ def main(page: ft.Page):
 
         def actualizar_badge_nube(conectado=None):
             pendientes = len(db.obtener_pendientes_sync(uid))
-            angosto = _es_pantalla_angosta()
             if not cloud.configurado or conectado is False:
-                btn_sync.bgcolor = "#fee2e2"
-                btn_sync.border = ft.Border.all(1, "#fecaca")
-                icono_nube.name = ft.Icons.CLOUD_OFF_ROUNDED
-                icono_nube.color = COLOR_DANGER
-                txt_nube_label.value = "Sin red" if angosto else "Sin conexión"
-                txt_nube_label.color = COLOR_DANGER
-                badge_num_nube.visible = pendientes > 0
-                badge_num_nube.bgcolor = COLOR_DANGER
+                btn_sync.bgcolor = "#c62828"
+                icono_nube.name = ft.Icons.CLOUD_OFF
                 txt_pend_badge.visible = pendientes > 0
                 txt_pend_badge.value = str(pendientes) if pendientes > 0 else ""
                 btn_sync.tooltip = "No conectado"
             elif pendientes > 0:
-                btn_sync.bgcolor = "#fef3c7"
-                btn_sync.border = ft.Border.all(1, "#fde68a")
-                icono_nube.name = ft.Icons.CLOUD_UPLOAD_ROUNDED
-                icono_nube.color = COLOR_WARN
-                txt_nube_label.value = "Pend." if angosto else "Pendientes"
-                txt_nube_label.color = COLOR_WARN
-                badge_num_nube.visible = True
-                badge_num_nube.bgcolor = COLOR_WARN
+                btn_sync.bgcolor = "#ef6c00"
+                icono_nube.name = ft.Icons.CLOUD_UPLOAD
                 txt_pend_badge.visible = True
                 txt_pend_badge.value = str(pendientes)
                 btn_sync.tooltip = f"{pendientes} por sincronizar"
             else:
-                btn_sync.bgcolor = COLOR_SUCCESS_SOFT
-                btn_sync.border = ft.Border.all(1, "#bbf7d0")
-                icono_nube.name = ft.Icons.CLOUD_DONE_ROUNDED
-                icono_nube.color = COLOR_SUCCESS
-                txt_nube_label.value = "Nube" if angosto else "Nube Sincronizada"
-                txt_nube_label.color = COLOR_SUCCESS
-                badge_num_nube.visible = False
+                btn_sync.bgcolor = "#2e7d32"
+                icono_nube.name = ft.Icons.CLOUD_DONE
                 txt_pend_badge.visible = False
                 txt_pend_badge.value = ""
                 btn_sync.tooltip = "Sincronizado"
@@ -740,7 +675,6 @@ def main(page: ft.Page):
             actualizar_vista_previa_monto()
 
         def _sincronizar_tarifas_personales():
-            """Sube las tarifas personales pendientes o, si no hay cambios locales, descarga las de la nube."""
             if es_admin:
                 return
             try:
@@ -872,147 +806,73 @@ def main(page: ft.Page):
                 return False
             return True
 
-        # ---- Campos principales del formulario ----
         txt_fecha = ft.TextField(
             label="Fecha (AAAA-MM-DD)",
             value=fecha_actual,
             expand=True,
-            border_color="#cbd5e1",
-            focused_border_color=COLOR_PRIMARY,
-            border_radius=10,
-            dense=True,
-            on_change=lambda e: volver_a_dia(),
+            on_change=lambda e: volver_a_dia()
         )
 
         txt_sg = ft.TextField(
-            label="Número de SG",
+            label="Número de SG (Código de Despacho)",
             hint_text="Escanee o ingrese el SG...",
-            prefix_icon=ft.Icons.QR_CODE_2_ROUNDED,
+            prefix_icon=ft.Icons.BARCODE_READER,
             keyboard_type=ft.KeyboardType.NUMBER,
             expand=True,
-            border_color="#cbd5e1",
-            focused_border_color=COLOR_PRIMARY,
-            border_radius=10,
-            dense=True,
             on_submit=lambda e: procesar_texto_escaneado(txt_sg.value),
         )
 
-        # ---- Selector visual de modalidad (Picking / Driver / Shopper) ----
-        rg_tipo = ft.RadioGroup(value="Picking", content=ft.Container())  # se usa como fuente de valor
-        _iconos_modalidad = {
-            "Picking": ft.Icons.INVENTORY_2_OUTLINED,
-            "Driver": ft.Icons.LOCAL_SHIPPING_OUTLINED,
-            "Shopper": ft.Icons.SHOPPING_BAG_OUTLINED,
-        }
-        _tarjetas_modalidad = {}
-
-        def _seleccionar_modalidad(valor):
-            rg_tipo.value = valor
-            for mod, cont in _tarjetas_modalidad.items():
-                activo = mod == valor
-                cont.bgcolor = COLOR_PRIMARY_SOFT if activo else COLOR_SURFACE
-                cont.border = ft.Border.all(1.8 if activo else 1.0, COLOR_PRIMARY if activo else "#cbd5e1")
-                fila = cont.content
-                icono_chk = fila.controls[0]
-                icono_mod = fila.controls[1]
-                txt_mod = fila.controls[2]
-                icono_chk.name = ft.Icons.CHECK_CIRCLE_ROUNDED if activo else ft.Icons.RADIO_BUTTON_UNCHECKED_ROUNDED
-                icono_chk.color = COLOR_PRIMARY if activo else "#94a3b8"
-                icono_mod.color = COLOR_PRIMARY if activo else COLOR_MUTED
-                txt_mod.color = COLOR_PRIMARY if activo else COLOR_TEXT
-                txt_mod.weight = ft.FontWeight.BOLD if activo else ft.FontWeight.W_500
-            actualizar_vista_previa_monto()
-
-        for _mod in ("Picking", "Driver", "Shopper"):
-            _activo_ini = _mod == "Picking"
-            _tarjetas_modalidad[_mod] = ft.Container(
-                content=ft.Row(
-                    [
-                        ft.Icon(
-                            ft.Icons.CHECK_CIRCLE_ROUNDED if _activo_ini else ft.Icons.RADIO_BUTTON_UNCHECKED_ROUNDED,
-                            size=17,
-                            color=COLOR_PRIMARY if _activo_ini else "#94a3b8",
-                        ),
-                        ft.Icon(
-                            _iconos_modalidad[_mod],
-                            size=17,
-                            color=COLOR_PRIMARY if _activo_ini else COLOR_MUTED,
-                        ),
-                        ft.Text(
-                            _mod,
-                            size=13,
-                            weight=ft.FontWeight.BOLD if _activo_ini else ft.FontWeight.W_500,
-                            color=COLOR_PRIMARY if _activo_ini else COLOR_TEXT,
-                        ),
-                    ],
-                    spacing=5,
-                    alignment=ft.MainAxisAlignment.CENTER,
-                    tight=True,
-                ),
-                bgcolor=COLOR_PRIMARY_SOFT if _activo_ini else COLOR_SURFACE,
-                border=ft.Border.all(1.8 if _activo_ini else 1.0, COLOR_PRIMARY if _activo_ini else "#cbd5e1"),
-                border_radius=10,
-                padding=ft.Padding.symmetric(horizontal=8, vertical=10),
-                expand=True,
-                ink=True,
-                on_click=lambda e, m=_mod: _seleccionar_modalidad(m),
-            )
-
-        selector_modalidad = ft.Row(
-            [_tarjetas_modalidad["Picking"], _tarjetas_modalidad["Driver"], _tarjetas_modalidad["Shopper"]],
-            spacing=8,
+        rg_tipo = ft.RadioGroup(
+            value="Picking",
+            on_change=lambda e: actualizar_vista_previa_monto(),
+            content=ft.Row([
+                ft.Radio(value="Picking", label="Picking"),
+                ft.Radio(value="Driver", label="Driver"),
+                ft.Radio(value="Shopper", label="Shopper"),
+            ], wrap=True, spacing=8, alignment=ft.MainAxisAlignment.SPACE_BETWEEN)
         )
 
         txt_skus = ft.TextField(
             label="Cant. SKUs",
             keyboard_type=ft.KeyboardType.NUMBER,
             expand=True,
-            border_color="#cbd5e1",
-            focused_border_color=COLOR_PRIMARY,
-            border_radius=10,
-            dense=True,
-            on_change=lambda e: actualizar_vista_previa_monto(),
+            on_change=lambda e: actualizar_vista_previa_monto()
         )
 
         txt_articulos = ft.TextField(
             label="Cant. Artículos",
             keyboard_type=ft.KeyboardType.NUMBER,
             expand=True,
-            border_color="#cbd5e1",
-            focused_border_color=COLOR_PRIMARY,
-            border_radius=10,
-            dense=True,
-            on_change=lambda e: actualizar_vista_previa_monto(),
+            on_change=lambda e: actualizar_vista_previa_monto()
         )
 
-        txt_desde = ft.TextField(
-            label="Desde (AAAA-MM-DD)", value=primer_dia_mes, expand=True,
-            border_color="#cbd5e1", focused_border_color=COLOR_PRIMARY, border_radius=10, dense=True,
-        )
-        txt_hasta = ft.TextField(
-            label="Hasta (AAAA-MM-DD)", value=fecha_actual, expand=True,
-            border_color="#cbd5e1", focused_border_color=COLOR_PRIMARY, border_radius=10, dense=True,
-        )
+        txt_desde = ft.TextField(label="Desde (AAAA-MM-DD)", value=primer_dia_mes, expand=True)
+        txt_hasta = ft.TextField(label="Hasta (AAAA-MM-DD)", value=fecha_actual, expand=True)
 
-        lbl_estimado = ft.Text("Ingreso estimado del pedido: $ 0", size=14, weight=ft.FontWeight.BOLD, color=COLOR_ACCENT)
-
+        lbl_estimado_txt = ft.Text("Ingreso estimado del pedido: $ 0", size=14, weight=ft.FontWeight.BOLD, color="#1e3a8a")
+        lbl_estimado = ft.Container(
+            padding=ft.Padding.symmetric(horizontal=14, vertical=10),
+            border_radius=12,
+            bgcolor="#eff6ff",
+            border=ft.Border.all(1, "#bfdbfe"),
+            content=ft.Row(
+                [
+                    ft.Icon(ft.Icons.PAYMENTS_ROUNDED, size=18, color="#1d4ed8"),
+                    lbl_estimado_txt,
+                ],
+                spacing=8,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
+        )
+        lbl_titulo_total = ft.Text("INGRESO TOTAL DEL DÍA", size=11, weight=ft.FontWeight.BOLD, color="#bfdbfe")
+        lbl_total_dia = ft.Text("$ 0", size=28, weight=ft.FontWeight.BOLD, color="#ffffff")
+        lbl_conteo_dia = ft.Text("0 pedidos", size=12, color="#cbd5e1")
         pct_retencion = f"{float(TASA_RETENCION_SII) * 100:.2f}".rstrip("0").rstrip(".").replace(".", ",")
-
-        # Etiquetas de KPIs (compartidas entre escritorio 3-cards y móvil 2+1)
-        lbl_titulo_total = ft.Text("INGRESO BRUTO DEL DÍA", size=11, weight=ft.FontWeight.BOLD, color="#c7d2fe")
-        lbl_total_dia = ft.Text("$ 0", size=26, weight=ft.FontWeight.BOLD, color="white")
-        lbl_conteo_dia = ft.Text("0 pedido(s) registrado(s)", size=12, color="#e0e7ff")
-
-        lbl_titulo_liquido = ft.Text(f"LÍQUIDO ESTIMADO (-{pct_retencion}%)", size=11, weight=ft.FontWeight.BOLD, color="#c7d2fe")
-        lbl_liquido_dia = ft.Text("$ 0", size=26, weight=ft.FontWeight.BOLD, color="#86efac")
-        lbl_sub_liquido = ft.Text("Retención SII aplicada", size=12, color="#e0e7ff")
-
-        lbl_titulo_rendimiento = ft.Text(f"RENDIMIENTO DÍA ({fecha_actual})", size=11, weight=ft.FontWeight.BOLD, color="#c7d2fe")
-        lbl_rendimiento_val = ft.Text("0 Pedidos Completados", size=20, weight=ft.FontWeight.BOLD, color="white")
-        lbl_rendimiento_sub = ft.Text("Tasa de Picking: 0%", size=12, color="#e0e7ff")
-
-        lbl_titulo_lista = ft.Text("Pedidos Tratados el Día", size=16, weight=ft.FontWeight.BOLD, color=COLOR_TEXT)
-        lbl_resumen_tabla = ft.Text("Total: 0 pedidos  |  $ 0", size=13, weight=ft.FontWeight.BOLD, color=COLOR_TEXT)
+        lbl_titulo_liquido = ft.Text(f"LÍQUIDO (-{pct_retencion}%)", size=12, weight=ft.FontWeight.BOLD,
+                                     color="#c5cae9", text_align=ft.TextAlign.RIGHT)
+        lbl_liquido_dia = ft.Text("$ 0", size=24, weight=ft.FontWeight.BOLD, color="#a5d6a7",
+                                  text_align=ft.TextAlign.RIGHT)
+        lbl_titulo_lista = ft.Text("Pedidos del Día Seleccionado", size=17, weight=ft.FontWeight.BOLD, visible=False)
         lista_pedidos_container = ft.Column(spacing=10)
 
         def _limpiar_campos_pedido():
@@ -1040,7 +900,7 @@ def main(page: ft.Page):
                 return
 
             if db.verificar_sg_existente(sg_encontrado, uid):
-                mostrar_alerta(f"El SG '{sg_encontrado}' ya existe en la base de datos.", es_error=True, ms=3500)
+                mostrar_alerta(f"⚠️ El SG '{sg_encontrado}' ya existe en la base de datos.", es_error=True, ms=3500)
                 senal(False)
                 _limpiar_campos_pedido()
                 return
@@ -1067,17 +927,21 @@ def main(page: ft.Page):
         hilo_cam = {"t": None}
 
         def _estado_boton(activo):
-            btn_escanear.content = ft.Text(
-                "DETENER CÁMARA" if activo else "ESCANEAR CÓDIGO",
-                weight=ft.FontWeight.BOLD,
-                size=12,
+            btn_escanear.content = ft.Row(
+                [
+                    ft.Icon(
+                        ft.Icons.STOP_CIRCLE_ROUNDED if activo else ft.Icons.QR_CODE_SCANNER_ROUNDED,
+                        size=19, color="white",
+                    ),
+                    ft.Text(
+                        "DETENER CÁMARA" if activo else "ESCANEAR CÓDIGO",
+                        size=12, weight=ft.FontWeight.BOLD, color="white",
+                    ),
+                ],
+                alignment=ft.MainAxisAlignment.CENTER,
+                spacing=6,
             )
-            btn_escanear.icon = ft.Icons.STOP_CIRCLE_OUTLINED if activo else ft.Icons.CAMERA_ALT_OUTLINED
-            btn_escanear.style = ft.ButtonStyle(
-                bgcolor=COLOR_DANGER if activo else COLOR_TEAL,
-                color="white",
-                shape=ft.RoundedRectangleBorder(radius=10),
-            )
+            btn_escanear.bgcolor = "#c62828" if activo else "#0d9488"
             page.update()
 
         def escanear_con_webcam_pc():
@@ -1875,12 +1739,8 @@ def main(page: ft.Page):
                         fc.FlashMode.TORCH if nuevo else fc.FlashMode.OFF
                     )
                     cam_estado["linterna"] = nuevo
-                    btn_linterna.content = ft.Text("LINTERNA: ON" if nuevo else "LINTERNA: OFF", weight=ft.FontWeight.BOLD)
-                    btn_linterna.style = ft.ButtonStyle(
-                        bgcolor="#f57c00" if nuevo else "#37474f",
-                        color="white",
-                        shape=ft.RoundedRectangleBorder(radius=10),
-                    )
+                    btn_linterna.content = "🔦 LINTERNA: ON" if nuevo else "🔦 LINTERNA: OFF"
+                    btn_linterna.bgcolor = "#f57c00" if nuevo else "#37474f"
                     page.update()
                 except Exception:
                     mostrar_alerta("Linterna no disponible en este equipo.", es_error=True, ms=2000)
@@ -1894,14 +1754,10 @@ def main(page: ft.Page):
                 except Exception:
                     pass
 
-            btn_linterna = ft.FilledButton(
-                content=ft.Text("LINTERNA: OFF", weight=ft.FontWeight.BOLD),
-                icon=ft.Icons.FLASHLIGHT_ON_ROUNDED,
-                style=ft.ButtonStyle(
-                    bgcolor="#37474f",
-                    color="white",
-                    shape=ft.RoundedRectangleBorder(radius=10),
-                ),
+            btn_linterna = ft.Button(
+                content="🔦 LINTERNA: OFF",
+                bgcolor="#37474f",
+                color="white",
                 height=44,
                 on_click=_alternar_linterna,
             )
@@ -1944,14 +1800,10 @@ def main(page: ft.Page):
                 bottom=28,
                 left=18,
                 right=18,
-                content=ft.FilledButton(
-                    content=ft.Text("CANCELAR ESCANEO", weight=ft.FontWeight.BOLD),
-                    icon=ft.Icons.CLOSE_ROUNDED,
-                    style=ft.ButtonStyle(
-                        bgcolor=COLOR_DANGER,
-                        color="white",
-                        shape=ft.RoundedRectangleBorder(radius=10),
-                    ),
+                content=ft.Button(
+                    content="✖ CANCELAR ESCANEO",
+                    bgcolor="#c62828",
+                    color="white",
                     height=48,
                     on_click=lambda e: page.run_task(cerrar_camara_movil),
                 ),
@@ -2020,16 +1872,20 @@ def main(page: ft.Page):
             hilo_cam["t"] = threading.Thread(target=escanear_con_webcam_pc, daemon=True)
             hilo_cam["t"].start()
 
-        btn_escanear = ft.FilledButton(
-            content=ft.Text("ESCANEAR CÓDIGO", weight=ft.FontWeight.BOLD, size=12),
-            icon=ft.Icons.CAMERA_ALT_OUTLINED,
-            style=ft.ButtonStyle(
-                bgcolor=COLOR_TEAL,
-                color="white",
-                shape=ft.RoundedRectangleBorder(radius=10),
+        btn_escanear = ft.Button(
+            content=ft.Row(
+                [
+                    ft.Icon(ft.Icons.QR_CODE_SCANNER_ROUNDED, size=19, color="white"),
+                    ft.Text("ESCANEAR CÓDIGO", size=12, weight=ft.FontWeight.BOLD, color="white"),
+                ],
+                alignment=ft.MainAxisAlignment.CENTER,
+                spacing=6,
             ),
-            height=46,
+            bgcolor="#0d9488",
+            color="white",
+            height=48,
             expand=True,
+            style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=12)),
             on_click=iniciar_escaneo,
         )
 
@@ -2050,13 +1906,13 @@ def main(page: ft.Page):
                 return
 
             btn_subir_boleta.disabled = True
-            btn_subir_boleta.content = ft.Text("LEYENDO BOLETA...", weight=ft.FontWeight.BOLD, size=12)
+            btn_subir_boleta.content = "⏳ LEYENDO BOLETA..."
             page.update()
             try:
                 ok, res = await asyncio.to_thread(analizar_imagen_boleta, origen)
             finally:
                 btn_subir_boleta.disabled = False
-                btn_subir_boleta.content = ft.Text("SUBIR BOLETA", weight=ft.FontWeight.BOLD, size=12)
+                btn_subir_boleta.content = "🧾 SUBIR BOLETA"
                 page.update()
 
             if not ok:
@@ -2070,7 +1926,7 @@ def main(page: ft.Page):
             estado["hora_boleta"] = (res.get("hora") or "").strip()
 
             if sg_leido and db.verificar_sg_existente(sg_leido, uid):
-                mostrar_alerta(f"El SG '{sg_leido}' ya existe en la base de datos.", es_error=True, ms=3500)
+                mostrar_alerta(f"⚠️ El SG '{sg_leido}' ya existe en la base de datos.", es_error=True, ms=3500)
                 senal(False)
                 return
 
@@ -2078,7 +1934,7 @@ def main(page: ft.Page):
             if sg_leido:
                 txt_sg.value = sg_leido
             if res.get("fecha"):
-                txt_fecha.value = res["fecha"]  # fecha de emisión de la boleta
+                txt_fecha.value = res["fecha"]
             if skus_leidos > 0:
                 txt_skus.value = str(skus_leidos)
             if arts_leidos > 0:
@@ -2114,16 +1970,20 @@ def main(page: ft.Page):
             except Exception as ex:
                 mostrar_alerta(f"No se pudo abrir el selector de archivos: {ex}", True, 3500)
 
-        btn_subir_boleta = ft.FilledButton(
-            content=ft.Text("SUBIR BOLETA", weight=ft.FontWeight.BOLD, size=12),
-            icon=ft.Icons.RECEIPT_LONG_OUTLINED,
-            style=ft.ButtonStyle(
-                bgcolor=COLOR_ACCENT,
-                color="white",
-                shape=ft.RoundedRectangleBorder(radius=10),
+        btn_subir_boleta = ft.Button(
+            content=ft.Row(
+                [
+                    ft.Icon(ft.Icons.RECEIPT_LONG_ROUNDED, size=19, color="white"),
+                    ft.Text("SUBIR BOLETA", size=12, weight=ft.FontWeight.BOLD, color="white"),
+                ],
+                alignment=ft.MainAxisAlignment.CENTER,
+                spacing=6,
             ),
-            height=46,
+            bgcolor="#2563eb",
+            color="white",
+            height=48,
             expand=True,
+            style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=12)),
             on_click=abrir_selector_boleta,
         )
 
@@ -2131,11 +1991,11 @@ def main(page: ft.Page):
         #  OVERLAY PANTALLA COMPLETA DE RUTA OSRM (DESPACHO)
         # =================================================================
         lbl_mapa_titulo = ft.Text("Ruta de Despacho", size=16, weight=ft.FontWeight.BOLD, color="white", expand=True)
-        lbl_mapa_km = ft.Text("Distancia: 0.0 km", size=20, weight=ft.FontWeight.BOLD, color="#86efac")
+        lbl_mapa_km = ft.Text("Distancia: 0.0 km", size=20, weight=ft.FontWeight.BOLD, color="#00e676")
         lbl_mapa_detalle = ft.Text("", size=12, color="white")
-        lbl_mapa_adicional = ft.Text("", size=13, weight=ft.FontWeight.BOLD, color="#fde047")
+        lbl_mapa_adicional = ft.Text("", size=13, weight=ft.FontWeight.BOLD, color="#ffeb3b")
         contenedor_visor_mapa = ft.Container(
-            bgcolor="#f8fafc",
+            bgcolor="#eceff1",
             border_radius=12,
             padding=12,
         )
@@ -2192,7 +2052,7 @@ def main(page: ft.Page):
         overlay_mapa = ft.Container(
             visible=False,
             expand=True,
-            bgcolor="#0f172a",
+            bgcolor="#102027",
             left=0,
             top=0,
             right=0,
@@ -2205,22 +2065,18 @@ def main(page: ft.Page):
                     content=ft.Column(
                         [
                             ft.Container(
-                                bgcolor=COLOR_PRIMARY,
-                                padding=14,
-                                border_radius=14,
+                                bgcolor="#1a237e",
+                                padding=12,
+                                border_radius=12,
                                 content=ft.Column(
                                     [
                                         ft.Row(
                                             [
                                                 lbl_mapa_titulo,
-                                                ft.FilledButton(
-                                                    content=ft.Text("CERRAR"),
-                                                    icon=ft.Icons.CLOSE_ROUNDED,
-                                                    style=ft.ButtonStyle(
-                                                        bgcolor=COLOR_DANGER,
-                                                        color="white",
-                                                        shape=ft.RoundedRectangleBorder(radius=8),
-                                                    ),
+                                                ft.Button(
+                                                    content="✖ CERRAR",
+                                                    bgcolor="#c62828",
+                                                    color="white",
                                                     height=36,
                                                     on_click=cerrar_overlay_mapa,
                                                 ),
@@ -2233,25 +2089,17 @@ def main(page: ft.Page):
                                         lbl_mapa_adicional,
                                         ft.Row(
                                             [
-                                                ft.FilledButton(
-                                                    content=ft.Text("GUARDAR KM EN BD"),
-                                                    icon=ft.Icons.CHECK_CIRCLE_OUTLINE_ROUNDED,
-                                                    style=ft.ButtonStyle(
-                                                        bgcolor=COLOR_SUCCESS,
-                                                        color="white",
-                                                        shape=ft.RoundedRectangleBorder(radius=8),
-                                                    ),
+                                                ft.Button(
+                                                    content="✅ GUARDAR KM EN BD",
+                                                    bgcolor="#2e7d32",
+                                                    color="white",
                                                     height=42,
                                                     on_click=aplicar_ruta_al_sg,
                                                 ),
-                                                ft.FilledButton(
-                                                    content=ft.Text("ABRIR GOOGLE MAPS"),
-                                                    icon=ft.Icons.MAP_OUTLINED,
-                                                    style=ft.ButtonStyle(
-                                                        bgcolor=COLOR_ACCENT,
-                                                        color="white",
-                                                        shape=ft.RoundedRectangleBorder(radius=8),
-                                                    ),
+                                                ft.Button(
+                                                    content="🗺️ ABRIR GOOGLE MAPS",
+                                                    bgcolor="#0277bd",
+                                                    color="white",
                                                     height=42,
                                                     on_click=lambda e: abrir_enlace_externo(estado["ruta_url_maps"]),
                                                 ),
@@ -2287,7 +2135,7 @@ def main(page: ft.Page):
         def actualizar_vista_previa_monto():
             skus, arts = obtener_valores_numericos()
             monto = calcular_monto(rg_tipo.value, skus, arts, km_recorridos=0.0)
-            lbl_estimado.value = f"Ingreso estimado del pedido: $ {monto:,.0f}".replace(",", ".")
+            lbl_estimado_txt.value = f"Ingreso estimado del pedido: $ {monto:,.0f}".replace(",", ".")
             try:
                 page.update()
             except Exception:
@@ -2310,8 +2158,8 @@ def main(page: ft.Page):
                 return
 
             ancho_dlg = min(320, max(230, _ancho_disponible() - 72))
-            txt_edit_fecha = ft.TextField(label="Fecha (AAAA-MM-DD)", value=str(fecha_actual_reg), width=ancho_dlg, border_radius=10)
-            txt_edit_sg = ft.TextField(label="Número de SG", value=str(sg_actual), width=ancho_dlg, border_radius=10)
+            txt_edit_fecha = ft.TextField(label="Fecha (AAAA-MM-DD)", value=str(fecha_actual_reg), width=ancho_dlg)
+            txt_edit_sg = ft.TextField(label="Número de SG", value=str(sg_actual), width=ancho_dlg)
 
             tipo_normalizado = str(tipo_actual).strip().capitalize()
             if tipo_normalizado not in ("Picking", "Driver", "Shopper"):
@@ -2325,30 +2173,26 @@ def main(page: ft.Page):
                     ft.dropdown.Option("Driver"),
                     ft.dropdown.Option("Shopper"),
                 ],
-                width=ancho_dlg,
-                border_radius=10,
+                width=ancho_dlg
             )
 
             txt_edit_skus = ft.TextField(
                 label="Cant. SKUs",
                 value=str(skus_actual),
                 keyboard_type=ft.KeyboardType.NUMBER,
-                width=ancho_dlg,
-                border_radius=10,
+                width=ancho_dlg
             )
             txt_edit_arts = ft.TextField(
                 label="Cant. Artículos",
                 value=str(arts_actual),
                 keyboard_type=ft.KeyboardType.NUMBER,
-                width=ancho_dlg,
-                border_radius=10,
+                width=ancho_dlg
             )
             txt_edit_km = ft.TextField(
                 label="Km recorridos (Driver/Shopper)",
                 value=f"{float(km_actual or 0.0):g}",
                 keyboard_type=ft.KeyboardType.NUMBER,
-                width=ancho_dlg,
-                border_radius=10,
+                width=ancho_dlg
             )
 
             def cerrar_dialogo(e=None):
@@ -2397,7 +2241,7 @@ def main(page: ft.Page):
 
                     sg_anterior = str(sg_actual).strip()
                     if nuevo_sg != sg_anterior and db.verificar_sg_existente(nuevo_sg, uid):
-                        mostrar_alerta(f"El SG '{nuevo_sg}' ya existe en tus registros.", True)
+                        mostrar_alerta(f"⚠️ El SG '{nuevo_sg}' ya existe en tus registros.", True)
                         return
 
                     nuevo_ingreso = calcular_monto(nuevo_tipo, nuevos_skus, nuevos_arts, km_recorridos=nuevos_km)
@@ -2418,7 +2262,7 @@ def main(page: ft.Page):
 
             dlg = ft.AlertDialog(
                 modal=True,
-                title=ft.Text("Editar Pedido", weight=ft.FontWeight.BOLD, color=COLOR_PRIMARY, size=17),
+                title=ft.Text("Editar Pedido", weight=ft.FontWeight.BOLD, color="#1a237e", size=17),
                 content=ft.Container(
                     width=ancho_dlg,
                     content=ft.Column([
@@ -2432,11 +2276,11 @@ def main(page: ft.Page):
                 ),
                 actions=[
                     ft.TextButton("Cancelar", on_click=cerrar_dialogo),
-                    ft.FilledButton(
-                        content=ft.Text("Guardar"),
-                        icon=ft.Icons.SAVE_ROUNDED,
-                        style=ft.ButtonStyle(bgcolor=COLOR_PRIMARY, color="white", shape=ft.RoundedRectangleBorder(radius=8)),
-                        on_click=guardar_cambios_dialogo,
+                    ft.Button(
+                        content="Guardar",
+                        bgcolor="#1a237e",
+                        color="white",
+                        on_click=guardar_cambios_dialogo
                     ),
                 ],
                 actions_alignment=ft.MainAxisAlignment.END,
@@ -2454,13 +2298,8 @@ def main(page: ft.Page):
         txt_buscar_sg = ft.TextField(
             label="Número de SG a consultar",
             hint_text="Ej: 8091325985336344...",
-            prefix_icon=ft.Icons.SEARCH_ROUNDED,
             keyboard_type=ft.KeyboardType.NUMBER,
             expand=True,
-            border_color="#cbd5e1",
-            focused_border_color=COLOR_PRIMARY,
-            border_radius=10,
-            dense=True,
             on_submit=lambda e: ejecutar_busqueda_sg(),
         )
         resultado_sg_container = ft.Column(spacing=10)
@@ -2506,54 +2345,54 @@ def main(page: ft.Page):
 
             estado_nube_txt = "Sincronizado en nube" if sinc_flag else "Pendiente de subir"
 
-            return _card_surface(
-                ft.Column(
+            return ft.Container(
+                padding=14,
+                border_radius=12,
+                bgcolor="#ffffff",
+                border=ft.Border.all(1.5, "#1a237e"),
+                content=ft.Column(
                     [
                         ft.Row(
                             [
-                                ft.Text(f"SG: {sg}", size=16, weight=ft.FontWeight.BOLD, color=COLOR_PRIMARY, expand=True),
-                                _chip_modalidad(tipo_cap),
+                                ft.Text(f"SG: {sg}", size=17, weight=ft.FontWeight.BOLD, color="#1a237e", expand=True),
                                 ft.Container(
                                     padding=ft.Padding.symmetric(horizontal=10, vertical=4),
                                     border_radius=12,
-                                    bgcolor=COLOR_SUCCESS_SOFT,
-                                    content=ft.Text(fmt_moneda(ingreso), size=14, weight=ft.FontWeight.BOLD, color=COLOR_SUCCESS),
+                                    bgcolor="#e8f5e9",
+                                    content=ft.Text(fmt_moneda(ingreso), size=15, weight=ft.FontWeight.BOLD, color="#2e7d32"),
                                 ),
                             ],
                             alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
                         ),
-                        ft.Row([
-                            ft.Icon(ft.Icons.CALENDAR_TODAY_OUTLINED, size=14, color=COLOR_SUBTLE),
-                            ft.Text(f"Fecha: {fecha}", size=13, color=COLOR_TEXT),
-                        ], spacing=6),
+                        ft.Text(f"📅 Fecha: {fecha}", size=13, color="#212121", weight=ft.FontWeight.W_500),
+                        ft.Text(f"🏷️ Modalidad: {tipo_cap}", size=13, color="#212121", weight=ft.FontWeight.BOLD),
                         ft.Row(
                             [
-                                ft.Text(f"SKUs: {skus}", size=13, color=COLOR_TEXT, expand=True),
-                                ft.Text(f"Artículos: {arts}", size=13, color=COLOR_TEXT, expand=True),
+                                ft.Text(f"📦 SKUs: {skus}", size=13, color="#212121", expand=True),
+                                ft.Text(f"🔢 Cant. Artículos: {arts}", size=13, color="#212121", expand=True),
                             ],
                             wrap=True,
                         ),
-                        ft.Text(f"Despacho / Ruta: {despacho_txt}", size=13, color=COLOR_TEXT),
+                        ft.Text(f"🚚 Despacho / Ruta: {despacho_txt}", size=13, color="#212121"),
                         ft.Text(
-                            f"Desglose: Base/Unidades {fmt_moneda(base_sin_km)} + Ruta {fmt_moneda(adicional_km)}",
+                            f"💰 Desglose: Base/Unidades {fmt_moneda(base_sin_km)} + Ruta {fmt_moneda(adicional_km)}",
                             size=12,
-                            color=COLOR_MUTED,
+                            color="#455a64",
                         ),
-                        ft.Text(f"Estado nube: {estado_nube_txt}", size=12, color=COLOR_SUBTLE),
+                        ft.Text(f"☁️ Sincronización: {estado_nube_txt}", size=12, color="#546e7a"),
                         ft.Row(
                             [
-                                ft.FilledButton(
-                                    content=ft.Text("Editar"),
-                                    icon=ft.Icons.EDIT_OUTLINED,
-                                    style=ft.ButtonStyle(bgcolor=COLOR_PRIMARY, color="white", shape=ft.RoundedRectangleBorder(radius=8)),
+                                ft.Button(
+                                    content="✏️ Editar",
+                                    bgcolor="#1e3a8a",
+                                    color="white",
                                     height=36,
                                     on_click=lambda e, pid=p_id, f=fecha, s=sg, t=tipo_cap, sk=skus, ar=arts, km=km_reg: abrir_dialogo_editar(pid, f, s, t, sk, ar, km),
                                 ),
-                                ft.FilledButton(
-                                    content=ft.Text("Eliminar"),
-                                    icon=ft.Icons.DELETE_OUTLINE_ROUNDED,
-                                    style=ft.ButtonStyle(bgcolor=COLOR_DANGER, color="white", shape=ft.RoundedRectangleBorder(radius=8)),
+                                ft.Button(
+                                    content="🗑️ Eliminar",
+                                    bgcolor="#c62828",
+                                    color="white",
                                     height=36,
                                     on_click=lambda e, pid=p_id, s=sg: eliminar_registro(pid, s),
                                 ),
@@ -2564,8 +2403,6 @@ def main(page: ft.Page):
                     spacing=6,
                     tight=True,
                 ),
-                padding=14,
-                border_color="#c7d2fe",
             )
 
         def ejecutar_busqueda_sg(e=None, intentar_nube=False):
@@ -2575,7 +2412,7 @@ def main(page: ft.Page):
             resultado_sg_container.controls.clear()
             if not termino:
                 resultado_sg_container.controls.append(
-                    ft.Text("Ingresa o pega un número de SG para ver todos sus datos asociados.", size=13, color=COLOR_SUBTLE)
+                    ft.Text("Ingresa o pega un número de SG para ver todos sus datos asociados.", size=13, color="#666666")
                 )
                 page.update()
                 return
@@ -2596,17 +2433,17 @@ def main(page: ft.Page):
             else:
                 resultado_sg_container.controls.append(
                     ft.Container(
-                        padding=14,
-                        border_radius=12,
-                        bgcolor="#fffbeb",
-                        border=ft.Border.all(1, "#fde68a"),
+                        padding=12,
+                        border_radius=10,
+                        bgcolor="#fff8e1",
+                        border=ft.Border.all(1, "#ffe082"),
                         content=ft.Column(
                             [
-                                ft.Text(f"No se encontró el SG '{termino}' en la base local.", size=13, weight=ft.FontWeight.BOLD, color="#92400e"),
-                                ft.FilledButton(
-                                    content=ft.Text("Buscar en Firebase / Sincronizar"),
-                                    icon=ft.Icons.CLOUD_SYNC_ROUNDED,
-                                    style=ft.ButtonStyle(bgcolor=COLOR_WARN, color="white", shape=ft.RoundedRectangleBorder(radius=8)),
+                                ft.Text(f"No se encontró el SG '{termino}' en la base local.", size=13, weight=ft.FontWeight.BOLD, color="#8d6e63"),
+                                ft.Button(
+                                    content="☁️ Buscar en Firebase / Sincronizar",
+                                    bgcolor="#ef6c00",
+                                    color="white",
                                     height=36,
                                     on_click=lambda ev: ejecutar_busqueda_sg(intentar_nube=True),
                                 ),
@@ -2621,160 +2458,77 @@ def main(page: ft.Page):
             txt_buscar_sg.value = ""
             resultado_sg_container.controls.clear()
             resultado_sg_container.controls.append(
-                ft.Text("Ingresa o pega un número de SG para ver todos sus datos asociados.", size=13, color=COLOR_SUBTLE)
+                ft.Text("Ingresa o pega un número de SG para ver todos sus datos asociados.", size=13, color="#666666")
             )
             page.update()
-
-        def _renderizar_estado_vacio(mensaje):
-            return ft.Container(
-                padding=ft.Padding.symmetric(vertical=28, horizontal=16),
-                alignment=ft.Alignment(0, 0),
-                content=ft.Column(
-                    [
-                        ft.Icon(ft.Icons.INBOX_OUTLINED, size=44, color="#94a3b8"),
-                        ft.Text(mensaje, size=13, color=COLOR_SUBTLE, text_align=ft.TextAlign.CENTER),
-                    ],
-                    horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-                    spacing=8,
-                ),
-            )
-
-        def _renderizar_lista_movil(registros):
-            cards = []
-            for fila in registros:
-                p_id, fecha, sg, tipo, skus, arts, ingreso = fila[:7]
-                km_reg = float(fila[7]) if len(fila) > 7 else 0.0
-                detalle_txt = f"{skus} SKU{'s' if skus != 1 else ''} · {arts} Art."
-                if km_reg > 0:
-                    detalle_txt += f" · {km_reg:g} km"
-                cards.append(
-                    ft.Container(
-                        bgcolor="#f8fafc",
-                        border=ft.Border.all(1, COLOR_BORDER),
-                        border_radius=12,
-                        padding=ft.Padding.symmetric(horizontal=10, vertical=10),
-                        content=ft.Row(
-                            [
-                                _chip_modalidad(tipo),
-                                ft.Column(
-                                    [
-                                        ft.Text(
-                                            str(sg),
-                                            size=12,
-                                            weight=ft.FontWeight.BOLD,
-                                            color=COLOR_TEXT,
-                                            max_lines=1,
-                                            overflow=ft.TextOverflow.ELLIPSIS,
-                                        ),
-                                        ft.Text(detalle_txt, size=11, color=COLOR_SUBTLE),
-                                    ],
-                                    spacing=2,
-                                    expand=True,
-                                ),
-                                ft.Text(fmt_moneda(ingreso), size=13, weight=ft.FontWeight.BOLD, color=COLOR_SUCCESS),
-                                ft.IconButton(
-                                    icon=ft.Icons.EDIT_OUTLINED,
-                                    icon_size=18,
-                                    icon_color=COLOR_MUTED,
-                                    tooltip="Editar",
-                                    on_click=lambda e, pid=p_id, f=fecha, s=sg, t=tipo, sk=skus, ar=arts, km=km_reg: abrir_dialogo_editar(pid, f, s, t, sk, ar, km),
-                                ),
-                                ft.IconButton(
-                                    icon=ft.Icons.DELETE_OUTLINE_ROUNDED,
-                                    icon_size=18,
-                                    icon_color=COLOR_DANGER,
-                                    tooltip="Eliminar",
-                                    on_click=lambda e, pid=p_id, s=sg: eliminar_registro(pid, s),
-                                ),
-                            ],
-                            spacing=6,
-                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                        ),
-                    )
-                )
-            return ft.Column(cards, spacing=8)
 
         def renderizar_tabla(registros):
             lista_pedidos_container.controls.clear()
             total_dinero = 0.0
-            cant_picking = 0
             filas = []
             for fila in registros:
                 p_id, fecha, sg, tipo, skus, arts, ingreso = fila[:7]
                 km_reg = float(fila[7]) if len(fila) > 7 else 0.0
                 total_dinero += ingreso
-                if str(tipo or "").strip().lower() == "picking":
-                    cant_picking += 1
                 filas.append(
                     ft.DataRow(cells=[
-                        ft.DataCell(ft.Text(str(fecha), size=12, color=COLOR_TEXT)),
-                        ft.DataCell(ft.Text(str(sg), weight=ft.FontWeight.BOLD, size=12, color=COLOR_TEXT)),
-                        ft.DataCell(_chip_modalidad(tipo)),
-                        ft.DataCell(ft.Text(str(skus), size=12, color=COLOR_TEXT)),
-                        ft.DataCell(ft.Text(str(arts), size=12, color=COLOR_TEXT)),
-                        ft.DataCell(ft.Text(f"{km_reg:g}" if km_reg > 0 else "-", size=12, color=COLOR_MUTED)),
-                        ft.DataCell(ft.Text(fmt_moneda(ingreso), weight=ft.FontWeight.BOLD, size=12, color=COLOR_SUCCESS)),
+                        ft.DataCell(ft.Text(str(fecha), size=12)),
+                        ft.DataCell(ft.Text(str(sg), weight=ft.FontWeight.BOLD, size=12)),
+                        ft.DataCell(ft.Text(tipo.upper(), size=12)),
+                        ft.DataCell(ft.Text(str(skus), size=12)),
+                        ft.DataCell(ft.Text(str(arts), size=12)),
+                        ft.DataCell(ft.Text(f"{km_reg:g}" if km_reg > 0 else "-", size=12)),
+                        ft.DataCell(ft.Text(fmt_moneda(ingreso), weight=ft.FontWeight.BOLD, size=12, color="green")),
                         ft.DataCell(
                             ft.Row([
-                                ft.IconButton(
-                                    icon=ft.Icons.EDIT_OUTLINED,
-                                    icon_size=18,
-                                    icon_color=COLOR_PRIMARY,
+                                ft.Container(
+                                    content=ft.Text("✏️", size=17),
                                     tooltip="Editar registro",
-                                    on_click=lambda e, pid=p_id, f=fecha, s=sg, t=tipo, sk=skus, ar=arts, km=km_reg: abrir_dialogo_editar(pid, f, s, t, sk, ar, km),
+                                    padding=4,
+                                    border_radius=6,
+                                    ink=True,
+                                    on_click=lambda e, pid=p_id, f=fecha, s=sg, t=tipo, sk=skus, ar=arts, km=km_reg: abrir_dialogo_editar(pid, f, s, t, sk, ar, km)
                                 ),
-                                ft.IconButton(
-                                    icon=ft.Icons.DELETE_OUTLINE_ROUNDED,
-                                    icon_size=18,
-                                    icon_color=COLOR_DANGER,
+                                ft.Container(
+                                    content=ft.Text("🗑️", size=17),
                                     tooltip="Eliminar registro",
-                                    on_click=lambda e, pid=p_id, s=sg: eliminar_registro(pid, s),
+                                    padding=4,
+                                    border_radius=6,
+                                    ink=True,
+                                    on_click=lambda e, pid=p_id, s=sg: eliminar_registro(pid, s)
                                 ),
-                            ], spacing=0, tight=True)
+                            ], spacing=2)
                         ),
                     ])
                 )
 
             if estado["vista"] == "consultas" and not estado["mostrar"]:
                 lista_pedidos_container.controls.append(
-                    _renderizar_estado_vacio("Selecciona un filtro o rango y pulsa «Consultar rango» o «Ver día».")
+                    ft.Text("Selecciona un filtro o rango y pulsa «CONSULTAR RANGO» o «VER PEDIDOS DEL DÍA».",
+                            size=13, color="#666666")
                 )
-            elif registros:
-                if _es_pantalla_angosta():
-                    lista_pedidos_container.controls.append(_renderizar_lista_movil(registros))
-                else:
-                    tabla = ft.DataTable(
-                        columns=[
-                            ft.DataColumn(ft.Text("Fecha", weight=ft.FontWeight.BOLD, size=12, color=COLOR_MUTED)),
-                            ft.DataColumn(ft.Text("SG", weight=ft.FontWeight.BOLD, size=12, color=COLOR_MUTED)),
-                            ft.DataColumn(ft.Text("Tipo", weight=ft.FontWeight.BOLD, size=12, color=COLOR_MUTED)),
-                            ft.DataColumn(ft.Text("SKUs", weight=ft.FontWeight.BOLD, size=12, color=COLOR_MUTED), numeric=True),
-                            ft.DataColumn(ft.Text("Art.", weight=ft.FontWeight.BOLD, size=12, color=COLOR_MUTED), numeric=True),
-                            ft.DataColumn(ft.Text("Km", weight=ft.FontWeight.BOLD, size=12, color=COLOR_MUTED), numeric=True),
-                            ft.DataColumn(ft.Text("Ingreso", weight=ft.FontWeight.BOLD, size=12, color=COLOR_MUTED), numeric=True),
-                            ft.DataColumn(ft.Text("Acc.", weight=ft.FontWeight.BOLD, size=12, color=COLOR_MUTED)),
-                        ],
-                        rows=filas,
-                        column_spacing=16,
-                        horizontal_margin=10,
-                        divider_thickness=1,
-                        heading_row_height=40,
-                        data_row_min_height=44,
-                        expand=True,
-                    )
-                    lista_pedidos_container.controls.append(
-                        ft.Container(
-                            content=ft.Row([tabla], scroll=ft.ScrollMode.AUTO),
-                            border=ft.Border.all(1, COLOR_BORDER),
-                            border_radius=10,
-                            expand=True,
-                        )
-                    )
+            elif filas:
+                tabla = ft.DataTable(
+                    columns=[
+                        ft.DataColumn(ft.Text("Fecha", weight=ft.FontWeight.BOLD, size=12)),
+                        ft.DataColumn(ft.Text("SG", weight=ft.FontWeight.BOLD, size=12)),
+                        ft.DataColumn(ft.Text("Tipo", weight=ft.FontWeight.BOLD, size=12)),
+                        ft.DataColumn(ft.Text("SKUs", weight=ft.FontWeight.BOLD, size=12), numeric=True),
+                        ft.DataColumn(ft.Text("Art.", weight=ft.FontWeight.BOLD, size=12), numeric=True),
+                        ft.DataColumn(ft.Text("Km", weight=ft.FontWeight.BOLD, size=12), numeric=True),
+                        ft.DataColumn(ft.Text("Ingreso", weight=ft.FontWeight.BOLD, size=12), numeric=True),
+                        ft.DataColumn(ft.Text("Acc.", weight=ft.FontWeight.BOLD, size=12)),
+                    ],
+                    rows=filas,
+                    column_spacing=12,
+                    horizontal_margin=8,
+                    divider_thickness=1,
+                )
                 lista_pedidos_container.controls.append(
-                    ft.Container(
-                        padding=ft.Padding.only(top=4),
-                        alignment=ft.Alignment(1, 0) if not _es_pantalla_angosta() else ft.Alignment(-1, 0),
-                        content=lbl_resumen_tabla,
+                    _card_elevada(
+                        ft.Row([tabla], scroll=ft.ScrollMode.AUTO),
+                        padding=8,
+                        radius=16,
                     )
                 )
             else:
@@ -2783,54 +2537,48 @@ def main(page: ft.Page):
                     if estado["vista"] == "inicio"
                     else "No hay pedidos registrados en este período."
                 )
-                lista_pedidos_container.controls.append(_renderizar_estado_vacio(msg_vacio))
+                lista_pedidos_container.controls.append(
+                    ft.Text(msg_vacio, color="#666666")
+                )
 
-            total_regs = len(registros)
             if estado["vista"] == "inicio" or estado["mostrar"]:
                 lbl_total_dia.value = fmt_moneda(total_dinero)
                 lbl_liquido_dia.value = fmt_moneda(calcular_liquido(total_dinero)[1])
-                lbl_conteo_dia.value = f"{total_regs} pedido(s) registrado(s)"
-                tasa_pk = int(round((cant_picking / total_regs) * 100)) if total_regs > 0 else 0
-                lbl_rendimiento_val.value = f"{total_regs} Pedido{'s' if total_regs != 1 else ''} Completado{'s' if total_regs != 1 else ''}"
-                lbl_rendimiento_sub.value = f"Tasa de Picking: {tasa_pk}%"
-                lbl_resumen_tabla.value = f"Total: {total_regs} pedido{'s' if total_regs != 1 else ''}  |  {fmt_moneda(total_dinero)}"
+                lbl_conteo_dia.value = f"{len(registros)} pedido(s) registrado(s)"
             else:
                 lbl_total_dia.value = fmt_moneda(0)
                 lbl_liquido_dia.value = fmt_moneda(0)
                 lbl_conteo_dia.value = "0 pedido(s) registrado(s)"
-                lbl_rendimiento_val.value = "0 Pedidos Completados"
-                lbl_rendimiento_sub.value = "Tasa de Picking: 0%"
-                lbl_resumen_tabla.value = "Total: 0 pedidos  |  $ 0"
             page.update()
 
         def actualizar_vista_diaria():
             if not sesion_activa():
                 return
             if estado["vista"] == "buscar_sg":
-                tarjeta_tabla_pedidos.visible = False
+                lbl_titulo_lista.visible = False
+                lista_pedidos_container.controls.clear()
                 page.update()
                 return
-            tarjeta_tabla_pedidos.visible = True
             if estado["vista"] == "consultas" and estado["rango"]:
                 desde, hasta = estado["rango"]
                 registros = db.obtener_pedidos_por_rango(desde, hasta, uid)
-                lbl_titulo_total.value = "INGRESO BRUTO DEL RANGO"
-                lbl_titulo_rendimiento.value = "RENDIMIENTO DEL RANGO"
+                lbl_titulo_total.value = "INGRESO TOTAL DEL RANGO"
                 lbl_titulo_lista.value = f"Pedidos del {desde} al {hasta}"
+                lbl_titulo_lista.visible = estado["mostrar"]
                 estado["periodo_texto"] = f"Del {desde} al {hasta}"
             elif estado["vista"] == "consultas":
                 fecha_sel = txt_fecha.value.strip()
                 registros = db.obtener_pedidos_por_rango(fecha_sel, fecha_sel, uid)
-                lbl_titulo_total.value = "INGRESO BRUTO DEL DÍA"
-                lbl_titulo_rendimiento.value = f"RENDIMIENTO DÍA ({fecha_sel})"
+                lbl_titulo_total.value = "INGRESO TOTAL DEL DÍA"
                 lbl_titulo_lista.value = f"Pedidos del Día ({fecha_sel})"
+                lbl_titulo_lista.visible = estado["mostrar"]
                 estado["periodo_texto"] = f"Día {fecha_sel}"
             else:
                 fecha_sel = txt_fecha.value.strip()
                 registros = db.obtener_pedidos_por_rango(fecha_sel, fecha_sel, uid)
-                lbl_titulo_total.value = "INGRESO BRUTO DEL DÍA"
-                lbl_titulo_rendimiento.value = f"RENDIMIENTO DÍA ({fecha_sel})"
+                lbl_titulo_total.value = "INGRESO TOTAL DEL DÍA"
                 lbl_titulo_lista.value = f"Pedidos Tratados el Día ({fecha_sel})"
+                lbl_titulo_lista.visible = True
                 estado["periodo_texto"] = f"Día {fecha_sel}"
             estado["registros"] = registros if estado["mostrar"] else []
             renderizar_tabla(registros)
@@ -2896,35 +2644,29 @@ def main(page: ft.Page):
 
         def boton_calendario(campo):
             return ft.Container(
-                content=ft.Icon(ft.Icons.CALENDAR_MONTH_OUTLINED, size=20, color=COLOR_PRIMARY),
+                content=ft.Icon(ft.Icons.CALENDAR_MONTH_ROUNDED, size=22, color=COLOR_PRIMARY),
                 tooltip="Elegir fecha",
                 padding=10,
-                bgcolor="#f8fafc",
-                border=ft.Border.all(1, "#cbd5e1"),
-                border_radius=10,
+                border_radius=12,
+                bgcolor="#eff6ff",
+                border=ft.Border.all(1, "#bfdbfe"),
                 ink=True,
                 on_click=lambda e: abrir_calendario(campo),
             )
 
-        def boton_rango(texto, color, accion, icon=None):
-            return ft.FilledButton(
-                content=ft.Text(texto, size=12, weight=ft.FontWeight.W_600),
-                icon=icon,
-                style=ft.ButtonStyle(
-                    bgcolor=color,
-                    color="white",
-                    shape=ft.RoundedRectangleBorder(radius=8),
-                ),
-                height=38,
-                on_click=accion,
-            )
+        def boton_rango(texto, color, accion):
+            return ft.Button(content=texto, bgcolor=color, color="white", height=40, on_click=accion)
 
         # =================================================================
         #  MÓDULO UNIFICADO DE GESTIÓN (Despacho + Usuarios + Tarifas)
         # =================================================================
-        panel_gestion = _card_surface(ft.Column([]), padding=14, border_color="#c7d2fe")
-        panel_gestion.visible = False
-
+        panel_gestion = ft.Container(
+            visible=False,
+            bgcolor="#f5f7ff",
+            padding=12,
+            border_radius=12,
+            border=ft.Border.all(1, "#c5cae9"),
+        )
         subpanel_despacho = ft.Column(visible=True, spacing=10)
         subpanel_usuarios = ft.Column(visible=False, spacing=10)
         subpanel_tarifas = ft.Column(visible=False, spacing=10)
@@ -2939,29 +2681,22 @@ def main(page: ft.Page):
             label="Seleccionar SG (Driver / Shopper)",
             hint_text="Elige el pedido a despachar...",
             width=ancho_desp_base,
-            border_radius=10,
             on_select=_al_seleccionar_sg_despacho,
         )
         txt_sg_despacho_manual = ft.TextField(
             label="SG asociado",
             hint_text="Número de SG Driver/Shopper",
             width=ancho_desp_base,
-            border_radius=10,
         )
         txt_direccion_despacho = ft.TextField(
             label="Dirección de entrega del pedido",
             hint_text="Ej: Av. Libertador Bernardo O'Higgins 3400, Estación Central",
             width=ancho_desp_base,
-            border_radius=10,
         )
-        btn_trazar_ruta = ft.FilledButton(
-            content=ft.Text("TRAZAR RUTA OSRM", weight=ft.FontWeight.BOLD),
-            icon=ft.Icons.ROUTE_ROUNDED,
-            style=ft.ButtonStyle(
-                bgcolor=COLOR_TEAL,
-                color="white",
-                shape=ft.RoundedRectangleBorder(radius=10),
-            ),
+        btn_trazar_ruta = ft.Button(
+            content="🗺️ TRAZAR RUTA OSRM",
+            bgcolor="#0d9488",
+            color="white",
             height=46,
             width=ancho_desp_base,
             on_click=lambda e: iniciar_despacho_maps(e),
@@ -2982,7 +2717,6 @@ def main(page: ft.Page):
                 txt_sg_despacho_manual.value = opciones[0].key
 
         async def _obtener_origen_actual():
-            """(lat, lon, nombre) desde el GPS del teléfono. Si no se puede, avisa y devuelve None."""
             if es_movil:
                 if geolocalizador is None:
                     mostrar_alerta("Esta versión de la app no incluye el módulo de GPS.", True, 4000)
@@ -3050,7 +2784,7 @@ def main(page: ft.Page):
                 estado["ruta_sg_sel"] = sg_sel
 
                 lbl_mapa_titulo.value = f"Ruta de Despacho — SG {sg_sel}"
-                lbl_mapa_km.value = f"{km_ruta:g} km por recorrer (~{mins_ruta} min)"
+                lbl_mapa_km.value = f"📏 {km_ruta:g} km por recorrer (~{mins_ruta} min)"
                 lbl_mapa_detalle.value = f"Origen: {nombre_ori}  →  Destino: {nombre_dst[:85]}"
                 lbl_mapa_adicional.value = (
                     f"Adicional ruta (${tarifa_ida:g} ida + ${tarifa_vuelta:g} vuelta): "
@@ -3060,7 +2794,7 @@ def main(page: ft.Page):
                 visor_items = [
                     ft.Row(
                         [
-                            ft.Icon(ft.Icons.MY_LOCATION, color=COLOR_PRIMARY, size=18),
+                            ft.Icon(ft.Icons.MY_LOCATION, color="#1a237e", size=18),
                             ft.Text(
                                 f"Partida: {lat_ori:.5f}, {lon_ori:.5f}",
                                 size=12,
@@ -3071,7 +2805,7 @@ def main(page: ft.Page):
                     ),
                     ft.Row(
                         [
-                            ft.Icon(ft.Icons.LOCATION_ON, color=COLOR_DANGER, size=18),
+                            ft.Icon(ft.Icons.LOCATION_ON, color="#c62828", size=18),
                             ft.Text(
                                 f"Destino: {lat_dst:.5f}, {lon_dst:.5f}",
                                 size=12,
@@ -3084,23 +2818,23 @@ def main(page: ft.Page):
                     ft.Container(
                         padding=14,
                         border_radius=10,
-                        bgcolor=COLOR_SURFACE,
-                        border=ft.Border.all(1, COLOR_BORDER),
+                        bgcolor="#ffffff",
+                        border=ft.Border.all(1, "#cfd8dc"),
                         content=ft.Column(
                             [
-                                ft.Icon(ft.Icons.ROUTE_ROUNDED, size=42, color=COLOR_PRIMARY),
+                                ft.Icon(ft.Icons.ROUTE, size=42, color="#1a237e"),
                                 ft.Text(
                                     "Ruta calculada por vías (OSRM) sin servicios externos de mapas.",
                                     size=13,
                                     weight=ft.FontWeight.BOLD,
-                                    color=COLOR_PRIMARY,
+                                    color="#1a237e",
                                     text_align=ft.TextAlign.CENTER,
                                 ),
                                 ft.Text(
                                     "Usa «GUARDAR KM EN BD» para registrar el recargo en el SG "
                                     "o «ABRIR GOOGLE MAPS» para ver el mapa interactivo en tu navegador/app.",
                                     size=12,
-                                    color=COLOR_MUTED,
+                                    color="#37474f",
                                     text_align=ft.TextAlign.CENTER,
                                 ),
                             ],
@@ -3141,12 +2875,12 @@ def main(page: ft.Page):
             txt_direccion_despacho.width = w_desp
             btn_trazar_ruta.width = w_desp
             subpanel_despacho.controls = [
-                ft.Text("Despacho y Cálculo de Ruta (Driver / Shopper)", size=15, weight=ft.FontWeight.BOLD, color=COLOR_PRIMARY),
+                ft.Text("Despacho y Cálculo de Ruta (Driver / Shopper)", size=15, weight=ft.FontWeight.BOLD, color="#1a237e"),
                 ft.Text(
                     "Los pedidos Picking no aplican recargo por distancia. Para Driver y Shopper se suma "
                     "$117 ida + $117 vuelta por kilómetro únicamente al SG que ajustes aquí.",
                     size=12,
-                    color=COLOR_MUTED,
+                    color="#555555",
                 ),
                 dd_sg_despacho,
                 txt_sg_despacho_manual,
@@ -3154,25 +2888,25 @@ def main(page: ft.Page):
                 btn_trazar_ruta,
             ]
 
-        tab_despacho_btn = ft.FilledButton(
-            content=ft.Text("Despacho", size=12),
-            icon=ft.Icons.LOCAL_SHIPPING_OUTLINED,
-            style=ft.ButtonStyle(bgcolor=COLOR_PRIMARY, color="white", shape=ft.RoundedRectangleBorder(radius=8)),
+        tab_despacho_btn = ft.Button(
+            content="🚚 Despacho",
+            bgcolor="#1a237e",
+            color="white",
             height=36,
             on_click=lambda e: seleccionar_subpanel_gestion("despacho"),
         )
-        tab_usuarios_btn = ft.FilledButton(
-            content=ft.Text("Usuarios", size=12),
-            icon=ft.Icons.GROUP_OUTLINED,
-            style=ft.ButtonStyle(bgcolor="#4f46e5", color="white", shape=ft.RoundedRectangleBorder(radius=8)),
+        tab_usuarios_btn = ft.Button(
+            content="👥 Usuarios",
+            bgcolor="#5c6bc0",
+            color="white",
             height=36,
             visible=es_admin,
             on_click=lambda e: seleccionar_subpanel_gestion("usuarios"),
         )
-        tab_tarifas_btn = ft.FilledButton(
-            content=ft.Text("Tarifas" if es_admin else "Mis tarifas", size=12),
-            icon=ft.Icons.ATTACH_MONEY_ROUNDED,
-            style=ft.ButtonStyle(bgcolor=COLOR_PURPLE, color="white", shape=ft.RoundedRectangleBorder(radius=8)),
+        tab_tarifas_btn = ft.Button(
+            content="💲 Tarifas" if es_admin else "💲 Mis tarifas",
+            bgcolor="#6d28d9",
+            color="white",
             height=36,
             on_click=lambda e: seleccionar_subpanel_gestion("tarifas"),
         )
@@ -3201,14 +2935,14 @@ def main(page: ft.Page):
                 t = vig[tipo]
                 e = std.get(tipo, t)
                 tf_base = ft.TextField(label=f"{tipo}: base ($)", value=f"{t['base']:g}",
-                                       keyboard_type=ft.KeyboardType.NUMBER, expand=True, border_radius=10, dense=True)
+                                       keyboard_type=ft.KeyboardType.NUMBER, expand=True)
                 tf_unidad = ft.TextField(label=f"{tipo}: {detalle[tipo]} ($)", value=f"{t['unidad']:g}",
-                                         keyboard_type=ft.KeyboardType.NUMBER, expand=True, border_radius=10, dense=True)
+                                         keyboard_type=ft.KeyboardType.NUMBER, expand=True)
                 campos[tipo] = (tf_base, tf_unidad)
                 filas.append(ft.Row([tf_base, tf_unidad], spacing=8))
                 referencias.append(
                     ft.Text(f"Estándar {tipo}: base {fmt_moneda(e['base'])} · {detalle[tipo]} {fmt_moneda(e['unidad'])}",
-                            size=12, color=COLOR_SUBTLE)
+                            size=12, color="#666666")
                 )
 
             km_t = std.get("Kilometro", {"base": TARIFA_KM_IDA_DEFECTO, "unidad": TARIFA_KM_VUELTA_DEFECTO})
@@ -3246,36 +2980,24 @@ def main(page: ft.Page):
                 mostrar_alerta(mensaje, es_error=not ok)
 
             subpanel_tarifas.controls = [
-                ft.Text("Mis tarifas", size=15, weight=ft.FontWeight.BOLD, color=COLOR_PRIMARY),
+                ft.Text("Mis tarifas", size=15, weight=ft.FontWeight.BOLD, color="#1a237e"),
                 ft.Text(
                     "Ajusta tu base y el valor por unidad de Driver y Shopper si corresponde. "
                     "Solo se usan para calcular tus ingresos estimados. Los pedidos ya guardados no cambian "
                     "(si editas uno, su ingreso se recalcula con las tarifas vigentes).",
-                    size=12, color=COLOR_MUTED,
+                    size=12, color="#666666",
                 ),
                 *filas,
                 *referencias,
                 ft.Text(
                     f"Km ida/vuelta: {fmt_moneda(km_t['base'])} + {fmt_moneda(km_t['unidad'])} "
                     "(los define el administrador).",
-                    size=12, color=COLOR_SUBTLE,
+                    size=12, color="#666666",
                 ),
-                ft.Row([
-                    ft.FilledButton(
-                        content=ft.Text("GUARDAR MIS TARIFAS"),
-                        icon=ft.Icons.SAVE_ROUNDED,
-                        style=ft.ButtonStyle(bgcolor=COLOR_PURPLE, color="white", shape=ft.RoundedRectangleBorder(radius=8)),
-                        height=42,
-                        on_click=guardar_mis_tarifas,
-                    ),
-                    ft.OutlinedButton(
-                        content=ft.Text("RESTABLECER"),
-                        icon=ft.Icons.RESTART_ALT_ROUNDED,
-                        style=ft.ButtonStyle(color=COLOR_MUTED, shape=ft.RoundedRectangleBorder(radius=8)),
-                        height=42,
-                        on_click=restablecer_mis_tarifas,
-                    ),
-                ], spacing=8, wrap=True),
+                ft.Button(content="GUARDAR MIS TARIFAS", bgcolor="#6d28d9", color="white", height=44,
+                          on_click=guardar_mis_tarifas),
+                ft.Button(content="RESTABLECER A ESTÁNDAR", bgcolor="#757575", color="white", height=40,
+                          on_click=restablecer_mis_tarifas),
             ]
 
         def cambiar_estado_usuario(usuario_id, activar):
@@ -3301,41 +3023,34 @@ def main(page: ft.Page):
         def renderizar_usuarios():
             usuarios = db.listar_usuarios(uid)
             pendientes = sum(1 for u in usuarios if not u["activo"])
-            tab_usuarios_btn.content = ft.Text(f"Usuarios ({pendientes})" if pendientes else "Usuarios", size=12)
+            tab_usuarios_btn.content = f"👥 Usuarios ({pendientes})" if pendientes else "👥 Usuarios"
 
             filas = []
             for u in usuarios:
                 if u["rol"] == "admin":
-                    estado_txt = "Admin"
+                    estado_txt = "👑 Admin"
                     acciones = []
                 else:
-                    estado_txt = "Activo" if u["activo"] else "Pendiente"
+                    estado_txt = "✅ Activo" if u["activo"] else "⏳ Pendiente"
                     acciones = [
-                        ft.FilledButton(
-                            content=ft.Text("Suspender" if u["activo"] else "Aprobar", size=12),
-                            style=ft.ButtonStyle(
-                                bgcolor=COLOR_DANGER if u["activo"] else COLOR_TEAL,
-                                color="white",
-                                shape=ft.RoundedRectangleBorder(radius=6),
-                            ),
-                            height=30,
-                            on_click=lambda e, i=u["id"], a=u["activo"]: cambiar_estado_usuario(i, not a),
+                        ft.Button(
+                            content="Suspender" if u["activo"] else "Aprobar",
+                            bgcolor="#c62828" if u["activo"] else "#00897b",
+                            color="white", height=32,
+                            on_click=lambda e, i=u["id"], a=u["activo"]: cambiar_estado_usuario(i, not a)
                         )
                     ]
                     if not u["activo"]:
                         acciones.append(
-                            ft.OutlinedButton(
-                                content=ft.Text("Rechazar", size=12),
-                                height=30,
-                                on_click=lambda e, i=u["id"]: rechazar_usuario(i),
-                            )
+                            ft.Button(content="Rechazar", bgcolor="#757575", color="white", height=32,
+                                      on_click=lambda e, i=u["id"]: rechazar_usuario(i))
                         )
                 filas.append(
                     ft.DataRow(cells=[
                         ft.DataCell(ft.Text(u["rut"], size=12)),
                         ft.DataCell(ft.Text(u["nombre"], size=12)),
                         ft.DataCell(ft.Text(u["correo"] or "-", size=12)),
-                        ft.DataCell(ft.Text(estado_txt, size=12, weight=ft.FontWeight.W_600)),
+                        ft.DataCell(ft.Text(estado_txt, size=12)),
                         ft.DataCell(ft.Row(acciones, spacing=6)),
                     ])
                 )
@@ -3354,11 +3069,11 @@ def main(page: ft.Page):
                 divider_thickness=1,
             )
             subpanel_usuarios.controls = [
-                ft.Text("Aprobar, rechazar o suspender usuarios", size=15, weight=ft.FontWeight.BOLD, color=COLOR_PRIMARY),
+                ft.Text("Aprobar, rechazar o suspender usuarios", size=15, weight=ft.FontWeight.BOLD, color="#1a237e"),
                 ft.Container(
                     content=ft.Row([tabla], scroll=ft.ScrollMode.AUTO),
-                    border=ft.Border.all(1, COLOR_BORDER),
-                    border_radius=10,
+                    border=ft.Border.all(1, "#e0e0e0"),
+                    border_radius=8,
                 ),
             ]
             try:
@@ -3373,17 +3088,17 @@ def main(page: ft.Page):
             for tipo in ("Picking", "Driver", "Shopper"):
                 t = actuales[tipo]
                 tf_base = ft.TextField(label=f"{tipo}: base ($)", value=f"{t['base']:g}",
-                                       keyboard_type=ft.KeyboardType.NUMBER, expand=True, border_radius=10, dense=True)
+                                       keyboard_type=ft.KeyboardType.NUMBER, expand=True)
                 tf_unidad = ft.TextField(label=f"{tipo}: {detalle[tipo]} ($)", value=f"{t['unidad']:g}",
-                                         keyboard_type=ft.KeyboardType.NUMBER, expand=True, border_radius=10, dense=True)
+                                         keyboard_type=ft.KeyboardType.NUMBER, expand=True)
                 campos[tipo] = (tf_base, tf_unidad)
                 filas.append(ft.Row([tf_base, tf_unidad], spacing=8))
 
             km_t = actuales.get("Kilometro", {"base": TARIFA_KM_IDA_DEFECTO, "unidad": TARIFA_KM_VUELTA_DEFECTO})
             tf_km_ida = ft.TextField(label="Km Ida ($)", value=f"{km_t['base']:g}",
-                                     keyboard_type=ft.KeyboardType.NUMBER, expand=True, border_radius=10, dense=True)
+                                     keyboard_type=ft.KeyboardType.NUMBER, expand=True)
             tf_km_vuelta = ft.TextField(label="Km Vuelta ($)", value=f"{km_t['unidad']:g}",
-                                        keyboard_type=ft.KeyboardType.NUMBER, expand=True, border_radius=10, dense=True)
+                                        keyboard_type=ft.KeyboardType.NUMBER, expand=True)
             campos["Kilometro"] = (tf_km_ida, tf_km_vuelta)
             filas.append(ft.Row([tf_km_ida, tf_km_vuelta], spacing=8))
 
@@ -3408,15 +3123,10 @@ def main(page: ft.Page):
                 mostrar_alerta(mensaje, es_error=not ok)
 
             subpanel_tarifas.controls = [
-                ft.Text("Ajuste de tarifas", size=15, weight=ft.FontWeight.BOLD, color=COLOR_PRIMARY),
+                ft.Text("Ajuste de tarifas", size=15, weight=ft.FontWeight.BOLD, color="#1a237e"),
                 *filas,
-                ft.FilledButton(
-                    content=ft.Text("GUARDAR TARIFAS", weight=ft.FontWeight.BOLD),
-                    icon=ft.Icons.SAVE_ROUNDED,
-                    style=ft.ButtonStyle(bgcolor=COLOR_PURPLE, color="white", shape=ft.RoundedRectangleBorder(radius=8)),
-                    height=44,
-                    on_click=guardar_tarifas,
-                ),
+                ft.Button(content="GUARDAR TARIFAS", bgcolor="#6d28d9", color="white", height=44,
+                          on_click=guardar_tarifas),
             ]
             page.update()
 
@@ -3426,7 +3136,7 @@ def main(page: ft.Page):
                     [
                         ft.Row([tab_despacho_btn, tab_usuarios_btn, tab_tarifas_btn], spacing=6, wrap=True, expand=True),
                         ft.IconButton(
-                            icon=ft.Icons.CLOSE_ROUNDED,
+                            icon=ft.Icons.CLOSE,
                             tooltip="Cerrar Gestión",
                             on_click=lambda e: alternar_panel_gestion(forzar_cerrar=True),
                         ),
@@ -3434,7 +3144,7 @@ def main(page: ft.Page):
                     alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                     vertical_alignment=ft.CrossAxisAlignment.CENTER,
                 ),
-                ft.Divider(height=6, color=COLOR_BORDER),
+                ft.Divider(height=6),
                 subpanel_despacho,
                 subpanel_usuarios,
                 subpanel_tarifas,
@@ -3469,7 +3179,7 @@ def main(page: ft.Page):
                 return
 
             if db.verificar_sg_existente(sg_val, uid):
-                mostrar_alerta(f"El SG '{sg_val}' ya existe en la base de datos.", es_error=True)
+                mostrar_alerta(f"⚠️ El SG '{sg_val}' ya existe en la base de datos.", es_error=True)
                 senal(False)
                 return
 
@@ -3502,17 +3212,12 @@ def main(page: ft.Page):
             mostrar_alerta("Pedido registrado correctamente.")
 
         def _ocultar_subvistas_principales():
-            tarjeta_registro.visible = False
-            tarjeta_consultas.visible = False
-            tarjeta_consulta_sg.visible = False
-            tarjeta_tabla_pedidos.visible = False
-            fila_kpis_desktop.visible = False
-            card_kpi_movil.visible = False
-
-        def _mostrar_kpis_actuales():
-            angosto = _es_pantalla_angosta()
-            fila_kpis_desktop.visible = not angosto
-            card_kpi_movil.visible = angosto
+            seccion_registro.visible = False
+            seccion_consultas.visible = False
+            seccion_consulta_sg.visible = False
+            tarjeta_resumen.visible = False
+            lbl_titulo_lista.visible = False
+            lista_pedidos_container.controls.clear()
 
         def ir_a_buscar_sg():
             if not sesion_activa():
@@ -3520,7 +3225,7 @@ def main(page: ft.Page):
             panel_gestion.visible = False
             estado["vista"] = "buscar_sg"
             _ocultar_subvistas_principales()
-            tarjeta_consulta_sg.visible = True
+            seccion_consulta_sg.visible = True
             if not resultado_sg_container.controls:
                 limpiar_busqueda_sg()
             else:
@@ -3532,11 +3237,10 @@ def main(page: ft.Page):
             panel_gestion.visible = False
             estado["vista"] = "consultas"
             estado["rango"] = None
-            estado["mostrar"] = False
+            estado["mostrar"] = True
             _ocultar_subvistas_principales()
-            tarjeta_consultas.visible = True
-            tarjeta_tabla_pedidos.visible = True
-            _mostrar_kpis_actuales()
+            seccion_consultas.visible = True
+            tarjeta_resumen.visible = True
             actualizar_vista_diaria()
 
         def ir_a_menu():
@@ -3546,9 +3250,8 @@ def main(page: ft.Page):
             estado["rango"] = None
             estado["mostrar"] = True
             _ocultar_subvistas_principales()
-            tarjeta_registro.visible = True
-            tarjeta_tabla_pedidos.visible = True
-            _mostrar_kpis_actuales()
+            seccion_registro.visible = True
+            tarjeta_resumen.visible = True
             actualizar_vista_diaria()
 
         def exportar_pdf_consulta(e=None):
@@ -3576,252 +3279,248 @@ def main(page: ft.Page):
             except Exception as ex:
                 mostrar_alerta(f"No se pudo generar el PDF: {ex}", es_error=True, ms=4000)
 
-        # ---- Encabezado moderno y responsivo ----
-        logo_app = ft.Container(
-            width=40,
-            height=40,
-            border_radius=12,
-            bgcolor=COLOR_PRIMARY,
-            alignment=ft.Alignment(0, 0),
-            content=ft.Icon(ft.Icons.INVENTORY_2_ROUNDED, size=22, color="white"),
-        )
-        marca_usuario = ft.Row(
-            [
-                logo_app,
-                ft.Column(
-                    [
-                        ft.Text("Control de Picking", size=17, weight=ft.FontWeight.BOLD, color=COLOR_TEXT),
-                        ft.Row(
-                            [
-                                ft.Icon(ft.Icons.PERSON_ROUNDED, size=13, color=COLOR_PRIMARY),
-                                lbl_nombre_usuario,
-                            ],
-                            spacing=4,
-                            tight=True,
-                        ),
-                    ],
-                    spacing=1,
-                    tight=True,
-                ),
-            ],
-            spacing=10,
-            vertical_alignment=ft.CrossAxisAlignment.CENTER,
-        )
-
-        btn_gestion = ft.FilledButton(
-            content=ft.Text("Gestión", size=12, weight=ft.FontWeight.W_600),
-            icon=ft.Icons.SETTINGS_OUTLINED,
-            style=ft.ButtonStyle(bgcolor=COLOR_PURPLE, color="white", shape=ft.RoundedRectangleBorder(radius=20)),
-            height=36,
-            on_click=lambda e: alternar_panel_gestion(),
-        )
-        btn_buscar_sg = ft.FilledButton(
-            content=ft.Text("SG", size=12, weight=ft.FontWeight.W_600),
-            icon=ft.Icons.SEARCH_ROUNDED,
-            style=ft.ButtonStyle(bgcolor=COLOR_ACCENT, color="white", shape=ft.RoundedRectangleBorder(radius=20)),
-            height=36,
-            on_click=lambda e: ir_a_buscar_sg(),
-        )
-        btn_consultas = ft.FilledButton(
-            content=ft.Text("Consultas", size=12, weight=ft.FontWeight.W_600),
-            icon=ft.Icons.ANALYTICS_OUTLINED,
-            style=ft.ButtonStyle(bgcolor=COLOR_TEAL, color="white", shape=ft.RoundedRectangleBorder(radius=20)),
-            height=36,
-            on_click=lambda e: ir_a_consultas(),
-        )
-        btn_salir = ft.OutlinedButton(
-            content=ft.Text("Salir", size=12, weight=ft.FontWeight.W_600),
-            icon=ft.Icons.LOGOUT_ROUNDED,
-            style=ft.ButtonStyle(
-                color=COLOR_MUTED,
-                side=ft.BorderSide(1, "#cbd5e1"),
-                shape=ft.RoundedRectangleBorder(radius=20),
-            ),
-            height=36,
-            on_click=lambda e: cerrar_sesion(),
-        )
-
-        barra_nav = ft.Row([btn_gestion, btn_buscar_sg, btn_consultas, btn_salir], spacing=6, wrap=True)
-
-        header_desktop = ft.Row(
-            [marca_usuario, barra_nav, btn_sync],
-            alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-            vertical_alignment=ft.CrossAxisAlignment.CENTER,
-        )
-        header_movil = ft.Column(
-            [
-                ft.Row(
-                    [marca_usuario, btn_sync],
-                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                ),
-                barra_nav,
-            ],
-            spacing=8,
-            visible=False,
-        )
-
-        # ---- Tarjetas de KPIs (Escritorio: 3 cards / Móvil: bloque compacto 2+1) ----
-        def _kpi_card_desk(titulo_ctrl, valor_ctrl, sub_ctrl, icon_name):
+        # ---- Encabezado responsivo ----
+        def _tile_accion(icono, color_icono, bg_icono, texto, on_click_fn):
             return ft.Container(
                 expand=True,
-                padding=18,
+                padding=ft.Padding.symmetric(horizontal=6, vertical=10),
                 border_radius=14,
-                gradient=ft.LinearGradient(
-                    begin=ft.Alignment(-1, -1),
-                    end=ft.Alignment(1, 1),
-                    colors=["#1e3a8a", "#1a237e"],
-                ),
-                content=ft.Row(
+                bgcolor="#ffffff",
+                border=ft.Border.all(1, COLOR_BORDER),
+                ink=True,
+                on_click=on_click_fn,
+                content=ft.Column(
                     [
-                        ft.Column([titulo_ctrl, valor_ctrl, sub_ctrl], spacing=4, expand=True),
-                        ft.Icon(icon_name, size=34, color=ft.Colors.with_opacity(0.65, "white")),
+                        ft.Container(
+                            width=38,
+                            height=38,
+                            border_radius=11,
+                            bgcolor=bg_icono,
+                            alignment=ft.Alignment(0, 0),
+                            content=ft.Icon(icono, size=22, color=color_icono),
+                        ),
+                        ft.Text(
+                            texto,
+                            size=11,
+                            weight=ft.FontWeight.W_600,
+                            color=COLOR_TEXT,
+                            text_align=ft.TextAlign.CENTER,
+                            max_lines=1,
+                            overflow=ft.TextOverflow.ELLIPSIS,
+                        ),
                     ],
-                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                    spacing=6,
+                    tight=True,
                 ),
             )
 
-        fila_kpis_desktop = ft.Row(
-            [
-                _kpi_card_desk(lbl_titulo_total, lbl_total_dia, lbl_conteo_dia, ft.Icons.RECEIPT_LONG_ROUNDED),
-                _kpi_card_desk(lbl_titulo_liquido, lbl_liquido_dia, lbl_sub_liquido, ft.Icons.ACCOUNT_BALANCE_WALLET_OUTLINED),
-                _kpi_card_desk(lbl_titulo_rendimiento, lbl_rendimiento_val, lbl_rendimiento_sub, ft.Icons.INSIGHTS_ROUNDED),
-            ],
-            spacing=12,
+        btn_gestion = _tile_accion(
+            ft.Icons.LOCAL_SHIPPING_ROUNDED, "#0d9488", "#ccfbf1", "Despacho",
+            lambda e: alternar_panel_gestion(),
+        )
+        btn_buscar_sg = _tile_accion(
+            ft.Icons.QR_CODE_SCANNER_ROUNDED, "#1d4ed8", "#dbeafe", "Consultas SG",
+            lambda e: ir_a_buscar_sg(),
+        )
+        btn_consultas = _tile_accion(
+            ft.Icons.INSIGHTS_ROUNDED, "#6d28d9", "#ede9fe", "Historial",
+            lambda e: ir_a_consultas(),
+        )
+        btn_salir = _tile_accion(
+            ft.Icons.LOGOUT_ROUNDED, "#475569", "#f1f5f9", "Salir",
+            lambda e: cerrar_sesion(),
         )
 
-        lbl_movil_bruto = ft.Text("$ 0", size=22, weight=ft.FontWeight.BOLD, color="white")
-        lbl_movil_liquido = ft.Text("$ 0", size=22, weight=ft.FontWeight.BOLD, color="#86efac")
-        lbl_movil_conteo = ft.Text("0 pedido(s)", size=11, color="#e0e7ff")
-        lbl_movil_rend = ft.Text("0 Pedidos Completados · 0% Picking", size=12, color="white", weight=ft.FontWeight.W_500)
-
-        card_kpi_movil = ft.Container(
-            visible=False,
-            padding=16,
-            border_radius=14,
+        barra_marca = ft.Container(
+            padding=ft.Padding.symmetric(horizontal=16, vertical=12),
+            border_radius=16,
             gradient=ft.LinearGradient(
-                begin=ft.Alignment(-1, -1),
-                end=ft.Alignment(1, 1),
-                colors=["#1e3a8a", "#1a237e"],
+                begin=ft.Alignment(-1, 0),
+                end=ft.Alignment(1, 0),
+                colors=["#0f172a", "#1e293b"],
             ),
-            content=ft.Column(
+            content=ft.Row(
                 [
-                    ft.Row(
+                    ft.Container(
+                        width=38,
+                        height=38,
+                        border_radius=10,
+                        bgcolor=ft.Colors.with_opacity(0.16, "#ffffff"),
+                        alignment=ft.Alignment(0, 0),
+                        content=ft.Icon(ft.Icons.LOCAL_SHIPPING_ROUNDED, size=22, color="#38bdf8"),
+                    ),
+                    ft.Column(
                         [
-                            ft.Column(
-                                [
-                                    ft.Text("INGRESO BRUTO DÍA", size=10, weight=ft.FontWeight.BOLD, color="#c7d2fe"),
-                                    lbl_movil_bruto,
-                                    lbl_movil_conteo,
-                                ],
-                                spacing=2,
-                                expand=True,
-                            ),
-                            ft.Column(
-                                [
-                                    ft.Text(f"LÍQUIDO (-{pct_retencion}%)", size=10, weight=ft.FontWeight.BOLD, color="#c7d2fe"),
-                                    lbl_movil_liquido,
-                                    ft.Text("Retención SII aplicada", size=11, color="#e0e7ff"),
-                                ],
-                                spacing=2,
-                                horizontal_alignment=ft.CrossAxisAlignment.END,
+                            ft.Text("BOOSMAP", size=15, weight=ft.FontWeight.BOLD, color="#ffffff"),
+                            ft.Text("Picking Control", size=11, color="#cbd5e1"),
+                        ],
+                        spacing=0,
+                        expand=True,
+                    ),
+                    btn_sync,
+                ],
+                spacing=10,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
+        )
+
+        tarjeta_perfil = _card_elevada(
+            ft.Row(
+                [
+                    ft.Container(
+                        width=40,
+                        height=40,
+                        border_radius=20,
+                        bgcolor="#eff6ff",
+                        border=ft.Border.all(1.5, "#bfdbfe"),
+                        alignment=ft.Alignment(0, 0),
+                        content=ft.Icon(ft.Icons.BADGE_ROUNDED, size=22, color=COLOR_PRIMARY),
+                    ),
+                    ft.Column(
+                        [
+                            lbl_nombre_usuario,
+                            ft.Text(
+                                ("Administrador · " if es_admin else "Operador · ") + f"RUT {rut_usuario}",
+                                size=11,
+                                color=COLOR_MUTED,
                             ),
                         ],
-                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                    ),
-                    ft.Container(
-                        padding=ft.Padding.symmetric(horizontal=10, vertical=6),
-                        border_radius=8,
-                        bgcolor=ft.Colors.with_opacity(0.18, "white"),
-                        content=ft.Row(
-                            [
-                                ft.Icon(ft.Icons.INVENTORY_2_OUTLINED, size=14, color="white"),
-                                lbl_movil_rend,
-                            ],
-                            spacing=6,
-                        ),
+                        spacing=1,
+                        expand=True,
                     ),
                 ],
                 spacing=10,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
             ),
+            padding=12,
+            radius=16,
         )
 
-        # Mantener sincronizados los KPIs móviles cada vez que cambia renderizar_tabla
-        _renderizar_tabla_orig = renderizar_tabla
+        encabezado = ft.Column(
+            [
+                barra_marca,
+                tarjeta_perfil,
+                ft.Row(
+                    [btn_gestion, btn_buscar_sg, btn_consultas, btn_salir],
+                    spacing=8,
+                ),
+            ],
+            spacing=10,
+        )
 
-        def renderizar_tabla(registros):
-            _renderizar_tabla_orig(registros)
-            lbl_movil_bruto.value = lbl_total_dia.value
-            lbl_movil_liquido.value = lbl_liquido_dia.value
-            lbl_movil_conteo.value = lbl_conteo_dia.value
-            total_r = len(registros)
-            cant_pk = sum(1 for r in registros if str(r[3] or "").strip().lower() == "picking")
-            tasa_pk = int(round((cant_pk / total_r) * 100)) if total_r > 0 else 0
-            lbl_movil_rend.value = f"{total_r} Pedidos Completados · {tasa_pk}% Picking"
-            try:
-                page.update()
-            except Exception:
-                pass
-
-        # ---- Tarjeta de Registro de Pedido ----
-        btn_guardar_pedido = ft.FilledButton(
-            content=ft.Text("GUARDAR PEDIDO", weight=ft.FontWeight.BOLD, size=13),
-            icon=ft.Icons.CHECK_CIRCLE_OUTLINE_ROUNDED,
-            style=ft.ButtonStyle(
-                bgcolor=COLOR_PRIMARY,
-                color="white",
-                shape=ft.RoundedRectangleBorder(radius=10),
+        tarjeta_resumen = ft.Container(
+            padding=18,
+            border_radius=18,
+            gradient=ft.LinearGradient(
+                begin=ft.Alignment(-1, -1),
+                end=ft.Alignment(1, 1),
+                colors=["#0f172a", "#1e3a8a", "#1d4ed8"],
             ),
-            height=48,
+            shadow=ft.BoxShadow(
+                spread_radius=0,
+                blur_radius=20,
+                color=ft.Colors.with_opacity(0.22, "#0f172a"),
+                offset=ft.Offset(0, 8),
+            ),
+            content=ft.Column([
+                ft.Row(
+                    [
+                        lbl_titulo_total,
+                        ft.Container(
+                            padding=ft.Padding.symmetric(horizontal=8, vertical=3),
+                            border_radius=999,
+                            bgcolor=ft.Colors.with_opacity(0.18, "#ffffff"),
+                            content=ft.Text("SII", size=10, weight=ft.FontWeight.BOLD, color="#ffffff"),
+                        ),
+                    ],
+                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                ),
+                ft.Row(
+                    [
+                        ft.Column([lbl_total_dia, lbl_conteo_dia], spacing=3, expand=True),
+                        ft.Container(
+                            padding=ft.Padding.symmetric(horizontal=12, vertical=8),
+                            border_radius=12,
+                            bgcolor=ft.Colors.with_opacity(0.14, "#000000"),
+                            content=ft.Column(
+                                [lbl_titulo_liquido, lbl_liquido_dia],
+                                spacing=2,
+                                horizontal_alignment=ft.CrossAxisAlignment.END,
+                            ),
+                        ),
+                    ],
+                    spacing=10,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
+            ], spacing=8)
+        )
+
+        btn_guardar_pedido = ft.Button(
+            content=ft.Row(
+                [
+                    ft.Icon(ft.Icons.SAVE_ALT_ROUNDED, size=20, color="white"),
+                    ft.Text("GUARDAR PEDIDO EN BASE DE DATOS", size=13, weight=ft.FontWeight.BOLD, color="white"),
+                ],
+                alignment=ft.MainAxisAlignment.CENTER,
+                spacing=8,
+            ),
+            bgcolor="#1e3a8a",
+            color="white",
+            height=50,
             expand=True,
+            style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=12)),
             on_click=guardar_pedido,
         )
 
-        tarjeta_registro = _card_surface(
+        seccion_registro = _card_elevada(
             ft.Column(
                 [
-                    ft.Text("Registrar Nuevo Pedido", size=16, weight=ft.FontWeight.BOLD, color=COLOR_TEXT),
-                    ft.Row([txt_fecha, boton_calendario(txt_fecha)], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                    ft.Row(
+                        [
+                            ft.Icon(ft.Icons.ADD_BOX_ROUNDED, size=20, color=COLOR_PRIMARY),
+                            ft.Text("Registrar Nuevo Pedido", size=17, weight=ft.FontWeight.BOLD, color=COLOR_TEXT),
+                        ],
+                        spacing=8,
+                    ),
+                    ft.Row([txt_fecha, boton_calendario(txt_fecha)], spacing=6, vertical_alignment=ft.CrossAxisAlignment.CENTER),
                     ft.Row([btn_escanear, btn_subir_boleta], spacing=8),
                     ft.Row([txt_sg], spacing=0),
-                    ft.Text("Modalidad de Preparación:", size=13, weight=ft.FontWeight.W_600, color=COLOR_TEXT),
-                    selector_modalidad,
+                    ft.Container(
+                        padding=ft.Padding.symmetric(horizontal=10, vertical=8),
+                        border_radius=12,
+                        bgcolor="#f8fafc",
+                        border=ft.Border.all(1, COLOR_BORDER),
+                        content=ft.Column(
+                            [
+                                ft.Text("Modalidad de Preparación", size=12, weight=ft.FontWeight.BOLD, color=COLOR_MUTED),
+                                rg_tipo,
+                            ],
+                            spacing=4,
+                        ),
+                    ),
                     ft.Row([txt_skus, txt_articulos], spacing=8),
                     lbl_estimado,
                     ft.Row([btn_guardar_pedido], spacing=0),
                 ],
-                spacing=10,
-                tight=True,
+                spacing=12,
             ),
-            padding=18,
+            padding=16,
+            radius=18,
         )
+        seccion_registro.visible = True
 
-        # ---- Tarjeta de Tabla de Pedidos ----
-        tarjeta_tabla_pedidos = _card_surface(
-            ft.Column(
-                [
-                    lbl_titulo_lista,
-                    lista_pedidos_container,
-                ],
-                spacing=10,
-                tight=True,
-            ),
-            padding=18,
-            expand=True,
-        )
-
-        # ---- Tarjeta de Consulta por SG ----
-        tarjeta_consulta_sg = _card_surface(
+        seccion_consulta_sg = _card_elevada(
             ft.Column(
                 [
                     ft.Row(
                         [
-                            ft.Text("Consulta rápida por SG", size=16, weight=ft.FontWeight.BOLD, color=COLOR_TEXT, expand=True),
-                            ft.FilledButton(
-                                content=ft.Text("Menú"),
-                                icon=ft.Icons.ARROW_BACK_ROUNDED,
-                                style=ft.ButtonStyle(bgcolor=COLOR_PRIMARY, color="white", shape=ft.RoundedRectangleBorder(radius=8)),
-                                height=36,
+                            ft.Text("Consulta rápida por SG", size=17, weight=ft.FontWeight.BOLD, color=COLOR_TEXT, expand=True),
+                            ft.Button(
+                                content="⬅️ Menú",
+                                bgcolor=COLOR_PRIMARY,
+                                color="white",
+                                height=38,
                                 on_click=lambda e: ir_a_menu(),
                             ),
                         ],
@@ -3831,15 +3530,15 @@ def main(page: ft.Page):
                     ft.Row(
                         [
                             txt_buscar_sg,
-                            ft.FilledButton(
-                                content=ft.Text("Buscar"),
-                                icon=ft.Icons.SEARCH_ROUNDED,
-                                style=ft.ButtonStyle(bgcolor=COLOR_ACCENT, color="white", shape=ft.RoundedRectangleBorder(radius=10)),
-                                height=44,
+                            ft.Button(
+                                content="Buscar",
+                                bgcolor="#2563eb",
+                                color="white",
+                                height=46,
                                 on_click=lambda e: ejecutar_busqueda_sg(),
                             ),
                             ft.IconButton(
-                                icon=ft.Icons.CLEAR_ROUNDED,
+                                icon=ft.Icons.CLEAR,
                                 tooltip="Limpiar",
                                 on_click=limpiar_busqueda_sg,
                             ),
@@ -3849,71 +3548,62 @@ def main(page: ft.Page):
                     ),
                     resultado_sg_container,
                 ],
-                spacing=10,
-                tight=True,
+                spacing=12,
             ),
-            padding=18,
+            padding=16,
+            radius=18,
         )
-        tarjeta_consulta_sg.visible = False
+        seccion_consulta_sg.visible = False
 
-        # ---- Tarjeta de Consultas por Rango ----
-        tarjeta_consultas = _card_surface(
+        seccion_consultas = _card_elevada(
             ft.Column(
                 [
                     ft.Row(
                         [
-                            ft.Text("Consultar histórico", size=16, weight=ft.FontWeight.BOLD, color=COLOR_TEXT, expand=True),
-                            ft.FilledButton(
-                                content=ft.Text("Menú"),
-                                icon=ft.Icons.ARROW_BACK_ROUNDED,
-                                style=ft.ButtonStyle(bgcolor=COLOR_PRIMARY, color="white", shape=ft.RoundedRectangleBorder(radius=8)),
-                                height=36,
-                                on_click=lambda e: ir_a_menu(),
+                            ft.Text("Consultar histórico", size=17, weight=ft.FontWeight.BOLD, color=COLOR_TEXT, expand=True),
+                            ft.Button(
+                                content="⬅️ Menú",
+                                bgcolor=COLOR_PRIMARY,
+                                color="white",
+                                height=38,
+                                on_click=lambda e: ir_a_menu()
                             ),
                         ],
                         alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                         vertical_alignment=ft.CrossAxisAlignment.CENTER,
                     ),
-                    ft.Text("«Ver día» usa la fecha del campo Fecha principal; para otro período elige un rango.",
-                            size=12, color=COLOR_SUBTLE),
+                    ft.Text("«Ver pedidos del día» usa la fecha del campo Fecha principal; para otro período elige un rango.",
+                            size=12, color=COLOR_MUTED),
                     ft.Row(
-                        [txt_desde, boton_calendario(txt_desde), txt_hasta, boton_calendario(txt_hasta)],
+                        [txt_desde, boton_calendario(txt_desde)],
                         spacing=6,
-                        wrap=True,
-                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER
+                    ),
+                    ft.Row(
+                        [txt_hasta, boton_calendario(txt_hasta)],
+                        spacing=6,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER
                     ),
                     ft.Row(
                         [
-                            boton_rango("Consultar rango", COLOR_PRIMARY, consultar_rango, ft.Icons.SEARCH_ROUNDED),
-                            boton_rango("Esta semana", "#4f46e5", lambda e: rango_rapido("semana")),
-                            boton_rango("Este mes", "#4f46e5", lambda e: rango_rapido("mes")),
-                            boton_rango("Mes anterior", "#4f46e5", lambda e: rango_rapido("anterior")),
-                            boton_rango("Ver día", COLOR_TEAL, ver_pedidos_del_dia, ft.Icons.TODAY_OUTLINED),
-                            boton_rango("PDF", "#ea580c", exportar_pdf_consulta, ft.Icons.PICTURE_AS_PDF_OUTLINED),
-                            boton_rango("Limpiar", COLOR_DANGER, borrar_consulta, ft.Icons.CLEANING_SERVICES_OUTLINED),
+                            boton_rango("🔍 CONSULTAR RANGO", "#1e3a8a", consultar_rango),
+                            boton_rango("Esta semana", "#475569", lambda e: rango_rapido("semana")),
+                            boton_rango("Este mes", "#475569", lambda e: rango_rapido("mes")),
+                            boton_rango("Mes anterior", "#475569", lambda e: rango_rapido("anterior")),
+                            boton_rango("📋 VER DÍA", "#0d9488", ver_pedidos_del_dia),
+                            boton_rango("📄 PDF", "#ea580c", exportar_pdf_consulta),
+                            boton_rango("🧹 LIMPIAR", "#dc2626", borrar_consulta),
                         ],
                         wrap=True,
-                        spacing=8,
+                        spacing=8
                     ),
                 ],
-                spacing=10,
-                tight=True,
+                spacing=12,
             ),
-            padding=18,
+            padding=16,
+            radius=18,
         )
-        tarjeta_consultas.visible = False
-
-        # ---- Contenedor principal adaptativo (2 columnas en PC, 1 columna en móvil) ----
-        grid_principal_desktop = ft.Row(
-            [tarjeta_registro, tarjeta_tabla_pedidos],
-            spacing=14,
-            vertical_alignment=ft.CrossAxisAlignment.START,
-        )
-        columna_principal_movil = ft.Column(
-            [],
-            spacing=12,
-            visible=False,
-        )
+        seccion_consultas.visible = False
 
         def _recalcular_app(w, angosto):
             w_desp = min(520, max(240, w - 48))
@@ -3921,45 +3611,22 @@ def main(page: ft.Page):
             txt_sg_despacho_manual.width = w_desp
             txt_direccion_despacho.width = w_desp
             btn_trazar_ruta.width = w_desp
-
-            header_desktop.visible = not angosto
-            header_movil.visible = angosto
-            if estado["vista"] in ("inicio", "consultas"):
-                fila_kpis_desktop.visible = not angosto
-                card_kpi_movil.visible = angosto
-            else:
-                fila_kpis_desktop.visible = False
-                card_kpi_movil.visible = False
-
-            if angosto:
-                tarjeta_registro.width = None
-                grid_principal_desktop.controls.clear()
-                grid_principal_desktop.visible = False
-                columna_principal_movil.controls = [tarjeta_registro, tarjeta_tabla_pedidos]
-                columna_principal_movil.visible = True
-            else:
-                tarjeta_registro.width = min(460, max(380, w * 0.38))
-                columna_principal_movil.controls.clear()
-                columna_principal_movil.visible = False
-                grid_principal_desktop.controls = [tarjeta_registro, tarjeta_tabla_pedidos]
-                grid_principal_desktop.visible = True
-
-            actualizar_badge_nube()
-            renderizar_tabla(estado.get("registros", []))
+            tarjeta_resumen.width = w - 20 if angosto else None
 
         ajustes_responsivos["callback"] = _recalcular_app
 
         cuerpo_scroll.controls.extend([
-            header_desktop,
-            header_movil,
+            encabezado,
             panel_gestion,
-            fila_kpis_desktop,
-            card_kpi_movil,
-            tarjeta_consulta_sg,
-            tarjeta_consultas,
-            grid_principal_desktop,
-            columna_principal_movil,
-            ft.Container(height=20),
+            tarjeta_resumen,
+            ft.Divider(height=6, color="transparent"),
+            seccion_registro,
+            seccion_consulta_sg,
+            seccion_consultas,
+            ft.Divider(height=12),
+            lbl_titulo_lista,
+            lista_pedidos_container,
+            ft.Container(height=28),
         ])
 
         actualizar_vista_diaria()
