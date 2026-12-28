@@ -2264,10 +2264,28 @@ def main(page: ft.Page):
                 return
 
             senal(True)
+            def _normalizar_fecha_boleta(valor):
+                if not valor:
+                    return None
+                s = re.sub(r"\s+", "", str(valor).strip())
+                m = re.match(r"^(\d{1,2})[/-](\d{1,2})[/-](20\d{3})$", s)
+                if m:
+                    d, mes, anio = m.groups()
+                    if anio.startswith("2020") and len(anio) == 5:
+                        anio = "202" + anio[-1]
+                    s = f"{int(d):02d}-{int(mes):02d}-{anio}"
+                for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y"):
+                    try:
+                        return datetime.strptime(s, fmt).strftime("%Y-%m-%d")
+                    except ValueError:
+                        continue
+                return None
+
             if sg_leido:
                 txt_sg.value = sg_leido
-            if res.get("fecha"):
-                txt_fecha.value = res["fecha"]
+            fecha_norm = _normalizar_fecha_boleta(res.get("fecha"))
+            if fecha_norm:
+                txt_fecha.value = fecha_norm
             if skus_leidos > 0:
                 txt_skus.value = str(skus_leidos)
             if arts_leidos > 0:

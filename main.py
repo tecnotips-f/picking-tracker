@@ -2690,31 +2690,23 @@ def main(page: ft.Page):
                 page.update()
 
         # ---- Subvista: Consulta directa por SG ----
+        MIN_DIGITOS_SG = 5
         txt_buscar_sg = ft.TextField(
-            label="Número de SG a consultar",
-            hint_text="Ej: 8091325985336344...",
+            label="SG completo o sus últimos 5 dígitos",
             border_radius=12,
             keyboard_type=ft.KeyboardType.NUMBER,
-            expand=True,
+            prefix_icon=ft.Icons.TAG_ROUNDED,
+            suffix=ft.IconButton(icon=ft.Icons.SEARCH_ROUNDED, tooltip="Buscar",
+                                 on_click=lambda e: ejecutar_busqueda_sg()),
+            on_change=lambda e: ejecutar_busqueda_sg(),
             on_submit=lambda e: ejecutar_busqueda_sg(),
         )
         resultado_sg_container = ft.Column(spacing=10)
 
         def _buscar_registros_sg_local(termino):
-            t = (termino or "").strip().lower()
-            if not t:
-                return []
-            if hasattr(db, "buscar_pedidos_por_sg"):
-                try:
-                    return db.buscar_pedidos_por_sg(uid, t)
-                except Exception:
-                    pass
-            hoy_str = datetime.now().strftime("%Y-%m-%d")
-            todos = db.obtener_pedidos_por_rango("2000-01-01", hoy_str, uid)
-            exactos = [r for r in todos if str(r[2]).strip().lower() == t]
-            if exactos:
-                return exactos
-            return [r for r in todos if t in str(r[2]).strip().lower()]
+            """SG exacto o, si no existe, todos los que terminan en los dígitos escritos."""
+            return [r for r in db.buscar_pedidos_por_sg(uid, termino)
+                    if str(r[2]).strip().endswith(termino)]
 
         def _construir_ficha_sg(fila):
             p_id, fecha, sg, tipo, skus, arts, ingreso = fila[:7]
@@ -2763,7 +2755,6 @@ def main(page: ft.Page):
                                 ft.Text(f"📦 SKUs: {skus}", size=14, color=COLOR_PRIMARY, expand=True),
                                 ft.Text(f"🔢 Cant. Artículos: {arts}", size=14, color=COLOR_PRIMARY, expand=True),
                             ],
-                            wrap=True,
                         ),
                         ft.Text(f"🚚 Despacho / Ruta: {despacho_txt}", size=14, color=COLOR_PRIMARY),
                         ft.Text(
@@ -2800,15 +2791,52 @@ def main(page: ft.Page):
                 border_color=TOKENS["border_strong"],
             )
 
+        def _aviso_sg(texto):
+            return ft.Text(texto, size=14, color=COLOR_MUTED)
+
+        def _ver_coincidencias(registros):
+            """Lista para elegir cuando varios SG terminan igual."""
+            resultado_sg_container.controls = [
+                _aviso_sg(f"{len(registros)} coincidencias. Toca la que quieres revisar:")
+            ] + [_opcion_sg(reg, registros) for reg in registros]
+            page.update()
+
+        def _opcion_sg(reg, registros):
+            fecha, sg, tipo, skus, arts, ingreso = reg[1:7]
+
+            def abrir(e):
+                resultado_sg_container.controls = [
+                    ft.TextButton("Volver a las coincidencias", icon=ft.Icons.ARROW_BACK_ROUNDED,
+                                  on_click=lambda ev: _ver_coincidencias(registros)),
+                    _construir_ficha_sg(reg),
+                ]
+                page.update()
+
+            return ft.Container(
+                on_click=abrir,
+                ink=True,
+                padding=12,
+                border_radius=14,
+                border=ft.Border.all(1, COLOR_BORDER),
+                content=ft.Row([
+                    ft.Column([
+                        ft.Text(f"SG {sg}", size=16, weight=ft.FontWeight.BOLD, color=COLOR_TEXT),
+                        ft.Text(f"{fecha} · {str(tipo).capitalize()} · {skus} SKU · {arts} art.",
+                                size=12, color=COLOR_MUTED),
+                    ], spacing=2, expand=True),
+                    ft.Text(fmt_moneda(ingreso), size=14, weight=ft.FontWeight.BOLD, color=COLOR_ACCENT),
+                    ft.Icon(ft.Icons.CHEVRON_RIGHT_ROUNDED, color=COLOR_MUTED),
+                ]),
+            )
+
         def ejecutar_busqueda_sg(e=None, intentar_nube=False):
             if not sesion_activa():
                 return
             termino = (txt_buscar_sg.value or "").strip()
-            resultado_sg_container.controls.clear()
-            if not termino:
-                resultado_sg_container.controls.append(
-                    ft.Text("Ingresa o pega un número de SG para ver todos sus datos asociados.", size=14, color=COLOR_MUTED)
-                )
+            if not termino.isdigit() or len(termino) < MIN_DIGITOS_SG:
+                resultado_sg_container.controls = [
+                    _aviso_sg(f"Escribe al menos {MIN_DIGITOS_SG} dígitos (solo números).")
+                ]
                 page.update()
                 return
 
@@ -2822,39 +2850,27 @@ def main(page: ft.Page):
                         db.importar_desde_nube(uid, remotos)
                         encontrados = _buscar_registros_sg_local(termino)
 
+            if len(encontrados) > 1:
+                _ver_coincidencias(encontrados)
+                return
+
             if encontrados:
-                for reg in encontrados:
-                    resultado_sg_container.controls.append(_construir_ficha_sg(reg))
+                resultado_sg_container.controls = [_construir_ficha_sg(encontrados[0])]
             else:
-                resultado_sg_container.controls.append(
-                    ft.Container(
-                        padding=12,
-                        border_radius=12,
-                        bgcolor="#F5F3FF",
-                        border=ft.Border.all(1, TOKENS["violet_border"]),
-                        content=ft.Column(
-                            [
-                                ft.Text(f"No se encontró el SG '{termino}' en la base local.", size=14, weight=ft.FontWeight.BOLD, color="#5B21B6"),
-                                ft.Button(
-                                    content="☁️ Buscar en Firebase / Sincronizar",
-                                    bgcolor="#7C3AED",
-                                    color="white",
-                                    height=36,
-                                    on_click=lambda ev: ejecutar_busqueda_sg(intentar_nube=True),
-                                ),
-                            ],
-                            spacing=8,
-                        ),
-                    )
-                )
+                resultado_sg_container.controls = [
+                    _aviso_sg(f"No hay ningún SG terminado en {termino} en este teléfono."),
+                ]
+                if cloud.configurado:
+                    resultado_sg_container.controls.append(
+                        ft.Button(content="Buscar en la nube", icon=ft.Icons.CLOUD_DOWNLOAD_ROUNDED,
+                                  on_click=lambda ev: ejecutar_busqueda_sg(intentar_nube=True)))
             page.update()
 
         def limpiar_busqueda_sg(e=None):
             txt_buscar_sg.value = ""
-            resultado_sg_container.controls.clear()
-            resultado_sg_container.controls.append(
-                ft.Text("Ingresa o pega un número de SG para ver todos sus datos asociados.", size=14, color=COLOR_MUTED)
-            )
+            resultado_sg_container.controls = [
+                _aviso_sg(f"Escribe al menos {MIN_DIGITOS_SG} dígitos del SG.")
+            ]
             page.update()
 
         def _extraer_hora_fila(fila):
@@ -3710,10 +3726,7 @@ def main(page: ft.Page):
             estado["vista"] = "buscar_sg"
             _ocultar_subvistas_principales()
             seccion_consulta_sg.visible = True
-            if not resultado_sg_container.controls:
-                limpiar_busqueda_sg()
-            else:
-                page.update()
+            limpiar_busqueda_sg()
 
         def ir_a_consultas():
             if not sesion_activa():
@@ -3962,44 +3975,12 @@ def main(page: ft.Page):
         seccion_consulta_sg = _card_elevada(
             ft.Column(
                 [
-                    ft.Row(
-                        [
-                            ft.Text("Consulta rápida por SG", size=18, weight=ft.FontWeight.BOLD, color=COLOR_TEXT, expand=True),
-                            ft.Button(
-                                content="⬅️ Menú",
-                                bgcolor=COLOR_PRIMARY,
-                                color="white",
-                                height=38,
-                                on_click=lambda e: ir_a_menu(),
-                            ),
-                        ],
-                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                    ),
-                    ft.Row(
-                        [
-                            txt_buscar_sg,
-                            ft.Button(
-                                content="Buscar",
-                                bgcolor=COLOR_ACCENT,
-                                color="white",
-                                height=46,
-                                on_click=lambda e: ejecutar_busqueda_sg(),
-                            ),
-                            ft.IconButton(
-                                icon=ft.Icons.CLEAR,
-                                tooltip="Limpiar",
-                                on_click=limpiar_busqueda_sg,
-                            ),
-                        ],
-                        spacing=6,
-                        run_spacing=6,
-                        wrap=True,
-                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                    ),
+                    ft.Text("Consultar SG", size=18, weight=ft.FontWeight.BOLD, color=COLOR_TEXT),
+                    txt_buscar_sg,
                     resultado_sg_container,
                 ],
                 spacing=12,
+                horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
             ),
             padding=16,
             radius=20,
