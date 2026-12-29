@@ -165,7 +165,7 @@ def _combinar_tarifas(estandar, personales):
 
 
 def main(page: ft.Page):
-    page.title = "Boosmap · Picking Control"
+    page.title = "Tecnotips · Picking Control"
     page.theme_mode = ft.ThemeMode.LIGHT
     page.padding = 0
     page.scroll = None
@@ -677,14 +677,13 @@ def main(page: ft.Page):
             content=ft.Column(
                 [
                     ft.Container(
-                        width=56,
-                        height=56,
+                        bgcolor="#ffffff",
                         border_radius=16,
-                        bgcolor=ft.Colors.with_opacity(0.18, "#ffffff"),
-                        alignment=ft.Alignment(0, 0),
-                        content=ft.Icon(ft.Icons.INVENTORY_2_ROUNDED, size=30, color="#ffffff"),
+                        padding=10,
+                        content=ft.Image(src="tecnotips_emblema.png", fit=ft.BoxFit.CONTAIN,
+                                         error_content=ft.Text("TECNOTIPS", size=24, weight=ft.FontWeight.BOLD,
+                                                               color=COLOR_PRIMARY)),
                     ),
-                    ft.Text("BOOSMAP", size=24, weight=ft.FontWeight.BOLD, color="#ffffff"),
                     ft.Text(
                         "Picking Control · Acceso seguro",
                         size=12,
