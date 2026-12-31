@@ -119,6 +119,19 @@ class DatabaseManager:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_pedidos_usuario_fecha ON pedidos(usuario_id, fecha)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_pedidos_usuario_sg ON pedidos(usuario_id, sg)")
             conn.execute("""
+                CREATE TABLE IF NOT EXISTS boletas (
+                    pedido_id INTEGER PRIMARY KEY,
+                    usuario_id INTEGER NOT NULL,
+                    imagen BLOB NOT NULL,
+                    creada TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+            # Al borrar un pedido (por cualquier vía) se borra también su boleta
+            conn.execute("""
+                CREATE TRIGGER IF NOT EXISTS trg_borrar_boleta AFTER DELETE ON pedidos
+                BEGIN DELETE FROM boletas WHERE pedido_id = OLD.id; END
+            """)
+            conn.execute("""
                 CREATE TABLE IF NOT EXISTS sesion_local (
                     id INTEGER PRIMARY KEY CHECK (id = 1),
                     rut TEXT NOT NULL,
@@ -541,6 +554,18 @@ class DatabaseManager:
             cursor.execute("SELECT COUNT(*) FROM pedidos WHERE sg = ? AND usuario_id = ?", (sg, usuario_id))
             return cursor.fetchone()[0] > 0
 
+    def guardar_boleta(self, pedido_id, usuario_id, imagen):
+        with self.conectar() as conn:
+            conn.execute("INSERT OR REPLACE INTO boletas (pedido_id, usuario_id, imagen) VALUES (?, ?, ?)",
+                         (pedido_id, usuario_id, sqlite3.Binary(imagen)))
+            conn.commit()
+
+    def obtener_boleta(self, pedido_id, usuario_id):
+        with self.conectar() as conn:
+            fila = conn.execute("SELECT imagen FROM boletas WHERE pedido_id = ? AND usuario_id = ?",
+                                (pedido_id, usuario_id)).fetchone()
+        return bytes(fila[0]) if fila else None
+
     def insertar_pedido(self, fecha, sg, tipo, skus, articulos, ingreso, usuario_id, sincronizado=0, km_recorridos=0.0, hora=""):
         tipo_cap = str(tipo).strip().capitalize()
         km_val = 0.0 if tipo_cap == "Picking" else float(km_recorridos or 0.0)
@@ -741,7 +766,18 @@ class DatabaseManager:
                     "SELECT 1 FROM pedidos WHERE sg = ? AND usuario_id = ?",
                     (sg, usuario_id),
                 ).fetchone()
-                if not existe:
+                if existe:
+                    # Actualiza hora y cambios hechos en el otro teléfono, sin pisar ediciones sin subir
+                    conn.execute(
+                        """
+                        UPDATE pedidos SET fecha = ?, hora = COALESCE(NULLIF(?, ''), hora), tipo = ?,
+                               skus = ?, articulos = ?, ingreso = ?, km_recorridos = ?
+                        WHERE sg = ? AND usuario_id = ? AND sincronizado = 1
+                        """,
+                        (p["fecha"], p.get("hora") or "", p["tipo"], p["skus"], p["articulos"],
+                         p["ingreso"], km_nube, sg, usuario_id),
+                    )
+                else:
                     conn.execute(
                         """
                         INSERT INTO pedidos (fecha, hora, sg, tipo, skus, articulos, ingreso, usuario_id, sincronizado, km_recorridos)

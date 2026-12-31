@@ -34,6 +34,7 @@ class FirebaseCloudSync:
         self.id_token: str | None = None
         self.refresh_token: str | None = None
         self.local_id: str | None = None
+        self.autoactivados: set[str] = set()
 
     @property
     def configurado(self) -> bool:
@@ -118,7 +119,8 @@ class FirebaseCloudSync:
         return resp
 
     # -------------------- USUARIOS Y SOLICITUDES --------------------
-    def guardar_perfil_usuario(self, rut: str, nombre: str, correo: str | None, rol: str, activo: bool) -> bool:
+    def guardar_perfil_usuario(self, rut: str, nombre: str, correo: str | None, rol: str, activo: bool,
+                               revisado: bool = False, rechazado: bool = False) -> bool:
         if not self.id_token:
             return False
         url = f"{FIRESTORE_BASE_URL}/usuarios/{rut.lower()}"
@@ -131,11 +133,56 @@ class FirebaseCloudSync:
                 "activo": {"booleanValue": bool(activo)},
             }
         }
+        # revisado / rechazado solo los escribe el administrador
+        if revisado:
+            doc["fields"]["revisado"] = {"booleanValue": True}
+            doc["fields"]["rechazado"] = {"booleanValue": bool(rechazado)}
+        # updateMask: conserva los campos que no se envían (fecha de registro, etc.)
+        url += "?" + "&".join(f"updateMask.fieldPaths={c}" for c in doc["fields"])
         try:
             resp = self._request("PATCH", url, json_body=doc)
             return resp is not None and resp.status_code == 200
         except Exception as ex:
             print(f"[FIREBASE PERFIL GUARDAR ERROR] {ex}")
+            return False
+
+    def registrar_solicitud(self, rut: str, nombre: str, correo: str) -> bool:
+        """Crea la solicitud (solo si no existe) con la fecha puesta por el servidor."""
+        if not self.id_token:
+            return False
+        nombre_doc = f"projects/{FIREBASE_PROJECT_ID}/databases/(default)/documents/usuarios/{rut.lower()}"
+        campos = {
+            "rut": {"stringValue": rut.upper()},
+            "nombre": {"stringValue": str(nombre)},
+            "correo": {"stringValue": str(correo)},
+            "rol": {"stringValue": "usuario"},
+            "activo": {"booleanValue": False},
+            "revisado": {"booleanValue": False},
+            "autoactivado": {"booleanValue": False},
+        }
+        escritura = {
+            "update": {"name": nombre_doc, "fields": campos},
+            "updateTransforms": [{"fieldPath": "creado", "setToServerValue": "REQUEST_TIME"}],
+            "currentDocument": {"exists": False},
+        }
+        try:
+            resp = self._request("POST", f"{FIRESTORE_BASE_URL}:commit", json_body={"writes": [escritura]})
+            return resp is not None and resp.status_code == 200
+        except Exception as ex:
+            print(f"[FIREBASE SOLICITUD ERROR] {ex}")
+            return False
+
+    def autoactivar(self, rut: str) -> bool:
+        """Las reglas de Firebase solo lo aceptan pasado el plazo y sin decisión del administrador."""
+        if not self.id_token:
+            return False
+        url = (f"{FIRESTORE_BASE_URL}/usuarios/{rut.lower()}"
+               "?updateMask.fieldPaths=activo&updateMask.fieldPaths=autoactivado")
+        doc = {"fields": {"activo": {"booleanValue": True}, "autoactivado": {"booleanValue": True}}}
+        try:
+            resp = self._request("PATCH", url, json_body=doc)
+            return resp is not None and resp.status_code == 200
+        except Exception:
             return False
 
     def obtener_perfil_usuario(self, rut: str) -> dict | None:
@@ -153,6 +200,8 @@ class FirebaseCloudSync:
                 "correo": f.get("correo", {}).get("stringValue", "") or None,
                 "rol": f.get("rol", {}).get("stringValue", "usuario"),
                 "activo": bool(f.get("activo", {}).get("booleanValue", False)),
+                "revisado": bool(f.get("revisado", {}).get("booleanValue", False)),
+                "creado": f.get("creado", {}).get("timestampValue"),
             }
         except Exception as ex:
             print(f"[FIREBASE PERFIL LEER ERROR] {ex}")
@@ -170,7 +219,11 @@ class FirebaseCloudSync:
             for d in resp.json().get("documents", []):
                 f = d.get("fields", {})
                 rut_val = f.get("rut", {}).get("stringValue", "")
-                if rut_val:
+                if f.get("autoactivado", {}).get("booleanValue"):
+                    self.autoactivados.add(rut_val.upper())
+                else:
+                    self.autoactivados.discard(rut_val.upper())
+                if rut_val and not f.get("rechazado", {}).get("booleanValue"):
                     resultado.append({
                         "rut": rut_val.upper(),
                         "nombre": f.get("nombre", {}).get("stringValue", "Usuario"),
@@ -319,15 +372,23 @@ class FirebaseCloudSync:
         except Exception:
             return False
 
-    def descargar_pedidos(self, rut: str) -> list[dict]:
+    def descargar_pedidos(self, rut: str) -> list[dict] | None:
+        """Todos los pedidos (página por página). [] si no tiene; None si no se pudo leer."""
         if not self.id_token:
-            return []
-        url = f"{FIRESTORE_BASE_URL}/usuarios/{rut.lower()}/pedidos?pageSize=1000"
+            return None
+        url = f"{FIRESTORE_BASE_URL}/usuarios/{rut.lower()}/pedidos?pageSize=300"
         try:
-            resp = self._request("GET", url)
-            if resp is None or resp.status_code != 200:
-                return []
-            documentos = resp.json().get("documents", [])
+            documentos, pagina = [], ""
+            while True:
+                resp = self._request("GET", url + pagina)
+                if resp is None or resp.status_code != 200:
+                    print(f"[FIREBASE PEDIDOS] HTTP {getattr(resp, 'status_code', '-')}")
+                    return None
+                datos = resp.json()
+                documentos += datos.get("documents", [])
+                if not datos.get("nextPageToken"):
+                    break
+                pagina = f"&pageToken={datos['nextPageToken']}"
             resultado = []
             for d in documentos:
                 f = d.get("fields", {})
@@ -343,4 +404,4 @@ class FirebaseCloudSync:
                 })
             return resultado
         except Exception:
-            return []
+            return None

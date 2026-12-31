@@ -33,6 +33,9 @@ try:
 except ImportError:
     decodificar_code128 = None
 
+from contingencia import crear_panel_contingencia
+from activacion import mostrar_espera
+from seguridad import validar_correo
 from calculator import (
     calcular_ingreso,
     calcular_liquido,
@@ -481,7 +484,7 @@ def main(page: ft.Page):
             border_color="#CBD5E1",
         )
         reg_correo = ft.TextField(
-            label="Correo (opcional)",
+            label="Correo",
             label_style=ft.TextStyle(color=COLOR_PRIMARY, weight=ft.FontWeight.BOLD),
             color=COLOR_PRIMARY,
             border_radius=12,
@@ -536,7 +539,10 @@ def main(page: ft.Page):
                             mostrar_bienvenida(usuario_local)
                             return
                         else:
-                            mostrar_alerta("Tu cuenta está pendiente de activación por el administrador.", True, 4500)
+                            if perfil.get("creado") and not perfil.get("revisado"):
+                                mostrar_espera(page, rut_ingresado, clave_ingresada, ingresar_activado)
+                            else:
+                                mostrar_alerta("Tu cuenta está pendiente de activación por el administrador.", True, 4500)
                             return
 
             if resultado == "ok":
@@ -552,6 +558,10 @@ def main(page: ft.Page):
 
         txt_clave.on_submit = entrar
 
+        def ingresar_activado(rut, clave):
+            txt_rut.value, txt_clave.value = rut, clave
+            entrar()
+
         def registrar(e=None):
             rut = normalizar_rut(reg_rut.value or "")
             nombre = (reg_nombre.value or "").strip()
@@ -564,8 +574,8 @@ def main(page: ft.Page):
             if len(nombre) < 3:
                 mostrar_alerta("Ingresa tu nombre completo.", True)
                 return
-            if correo and ("@" not in correo or "." not in correo.split("@")[-1]):
-                mostrar_alerta("El correo no parece válido (puedes dejarlo vacío).", True, 3000)
+            if not validar_correo(correo):
+                mostrar_alerta("Ingresa un correo válido.", True, 3000)
                 return
             if not validar_id_boosmap(id_b):
                 mostrar_alerta("El ID Boosmap debe tener exactamente 6 dígitos.", True, 3000)
@@ -578,11 +588,11 @@ def main(page: ft.Page):
             subido_nube = False
             if cloud.configurado:
                 if cloud.autenticar_o_registrar(rut, id_b):
-                    subido_nube = cloud.guardar_perfil_usuario(rut, nombre, correo, rol="usuario", activo=False)
+                    subido_nube = cloud.registrar_solicitud(rut, nombre, correo)
                     cloud.id_token = None
 
             if subido_nube:
-                mostrar_alerta("Solicitud enviada a la nube. El administrador ya puede verla y activarla.", False, 5000)
+                mostrar_espera(page, rut, id_b, ingresar_activado)
                 for campo in (reg_rut, reg_nombre, reg_correo, reg_id, reg_id2):
                     campo.value = ""
                 txt_rut.value = rut
@@ -2224,6 +2234,42 @@ def main(page: ft.Page):
         # =================================================================
         #  LECTURA DE BOLETA POR IMAGEN / CAPTURA (ESTADO CONSISTENTE)
         # =================================================================
+        def _comprimir_boleta(origen):
+            """Recorta la boleta de una captura de pantalla y la devuelve en WebP."""
+            if Image is None:
+                return None
+            try:
+                img = Image.open(io.BytesIO(origen) if isinstance(origen, bytes) else origen).convert("L")
+                w, h = img.size
+                # En las capturas, la boleta está entre franjas laterales gris claro
+                mejor, inicio = (0, 0), None
+                for y in range(h + 1):
+                    gris = y < h and all(200 < img.getpixel((x, y)) < 250 for x in (3, w - 4))
+                    if gris and inicio is None:
+                        inicio = y
+                    elif not gris and inicio is not None:
+                        if y - inicio > mejor[1] - mejor[0]:
+                            mejor = (inicio, y)
+                        inicio = None
+                if mejor[1] - mejor[0] > h * 0.5:
+                    zona = img.crop((0, mejor[0], w, mejor[1]))
+                    papel = zona.point(lambda v: 255 if v > 250 else 0).getbbox()
+                    if papel and papel[2] - papel[0] > w * 0.5:
+                        hoja = zona.crop(papel)
+                        tinta = hoja.point(lambda v: 255 if v < 180 else 0).getbbox()
+                        fin = min(hoja.height, tinta[3] + 30) if tinta else hoja.height
+                        img = hoja.crop((0, 0, hoja.width, fin))
+                img.thumbnail((900, 1700))
+                salida = io.BytesIO()
+                try:
+                    img.save(salida, "WEBP", quality=60, method=4)
+                except (KeyError, OSError):     # equipo sin soporte WebP
+                    salida = io.BytesIO()
+                    img.save(salida, "JPEG", quality=70)
+                return salida.getvalue()
+            except Exception:
+                return None
+
         async def _procesar_archivo_boleta_async(ruta_archivo=None, bytes_archivo=None):
             if analizar_imagen_boleta is None:
                 mostrar_alerta(
@@ -2237,6 +2283,7 @@ def main(page: ft.Page):
             if not origen:
                 return
 
+            estado["boleta"] = None
             btn_subir_boleta.disabled = True
             btn_subir_boleta.content = _contenido_btn_boleta(cargando=True)
             page.update()
@@ -2256,6 +2303,8 @@ def main(page: ft.Page):
             skus_leidos = int(res.get("skus") or 0)
             arts_leidos = int(res.get("articulos") or 0)
             estado["hora_boleta"] = (res.get("hora") or "").strip()
+            copia = await asyncio.to_thread(_comprimir_boleta, origen)
+            estado["boleta"] = {"sg": sg_leido, "datos": copia} if copia else None
 
             if sg_leido and db.verificar_sg_existente(sg_leido, uid):
                 mostrar_alerta(f"⚠️ El SG '{sg_leido}' ya existe en la base de datos.", es_error=True, ms=3500)
@@ -2691,7 +2740,7 @@ def main(page: ft.Page):
         # ---- Subvista: Consulta directa por SG ----
         MIN_DIGITOS_SG = 5
         txt_buscar_sg = ft.TextField(
-            label="SG completo o sus últimos 5 dígitos",
+            label="Control interno o SG",
             border_radius=12,
             keyboard_type=ft.KeyboardType.NUMBER,
             prefix_icon=ft.Icons.TAG_ROUNDED,
@@ -2702,12 +2751,40 @@ def main(page: ft.Page):
         )
         resultado_sg_container = ft.Column(spacing=10)
 
+        def _control_interno(sg):
+            """Lo que se escribe después del guion."""
+            return str(sg).partition("-")[2].strip()
+
         def _buscar_registros_sg_local(termino):
-            """SG exacto o, si no existe, todos los que terminan en los dígitos escritos."""
-            return [r for r in db.buscar_pedidos_por_sg(uid, termino)
-                    if str(r[2]).strip().endswith(termino)]
+            """Primero por control interno; si no hay, por la terminación del SG."""
+            candidatos = db.buscar_pedidos_por_sg(uid, termino)
+            por_control = [r for r in candidatos
+                           if _control_interno(r[2]) == termino
+                           or (len(termino) >= MIN_DIGITOS_SG and _control_interno(r[2]).endswith(termino))]
+            if por_control or len(termino) < MIN_DIGITOS_SG:
+                return por_control
+            return [r for r in candidatos
+                    if str(r[2]).strip().endswith(termino)
+                    or str(r[2]).partition("-")[0].strip().endswith(termino)]
+
+        def _ver_boleta(datos):
+            page.show_dialog(ft.AlertDialog(
+                content_padding=8,
+                content=ft.Container(width=360, height=600, content=ft.InteractiveViewer(
+                    max_scale=5, content=ft.Image(src=datos, fit=ft.BoxFit.CONTAIN))),
+                actions=[ft.TextButton("Cerrar", on_click=lambda e: page.pop_dialog())],
+            ))
 
         def _construir_ficha_sg(fila):
+            ficha = _datos_ficha_sg(fila)
+            datos = db.obtener_boleta(fila[0], uid)
+            if not datos:
+                return ficha
+            return ft.Column([ficha, ft.Button(content="Ver boleta", icon=ft.Icons.RECEIPT_LONG_ROUNDED,
+                                               on_click=lambda e: _ver_boleta(datos))],
+                             horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
+
+        def _datos_ficha_sg(fila):
             p_id, fecha, sg, tipo, skus, arts, ingreso = fila[:7]
             km_reg = float(fila[7]) if len(fila) > 7 else 0.0
             sinc_flag = fila[8] if len(fila) > 8 else 1
@@ -2832,9 +2909,11 @@ def main(page: ft.Page):
             if not sesion_activa():
                 return
             termino = (txt_buscar_sg.value or "").strip()
-            if not termino.isdigit() or len(termino) < MIN_DIGITOS_SG:
+            digitos = termino.replace("-", "")
+            if not digitos.isdigit() or (len(digitos) < MIN_DIGITOS_SG
+                                         and not _buscar_registros_sg_local(termino)):
                 resultado_sg_container.controls = [
-                    _aviso_sg(f"Escribe al menos {MIN_DIGITOS_SG} dígitos (solo números).")
+                    _aviso_sg(f"Escribe tu control interno o al menos {MIN_DIGITOS_SG} dígitos del SG.")
                 ]
                 page.update()
                 return
@@ -2857,7 +2936,7 @@ def main(page: ft.Page):
                 resultado_sg_container.controls = [_construir_ficha_sg(encontrados[0])]
             else:
                 resultado_sg_container.controls = [
-                    _aviso_sg(f"No hay ningún SG terminado en {termino} en este teléfono."),
+                    _aviso_sg(f"No se encontró {termino} en este teléfono."),
                 ]
                 if cloud.configurado:
                     resultado_sg_container.controls.append(
@@ -2868,7 +2947,7 @@ def main(page: ft.Page):
         def limpiar_busqueda_sg(e=None):
             txt_buscar_sg.value = ""
             resultado_sg_container.controls = [
-                _aviso_sg(f"Escribe al menos {MIN_DIGITOS_SG} dígitos del SG.")
+                _aviso_sg("Escribe tu control interno o el SG.")
             ]
             page.update()
 
@@ -3356,7 +3435,26 @@ def main(page: ft.Page):
             on_click=lambda e: seleccionar_subpanel_gestion("tarifas"),
         )
 
+        def _nube_admin():
+            if not cloud.id_token and clave_sesion:
+                cloud.autenticar_o_registrar(rut_usuario, clave_sesion)
+
+        subpanel_contingencia, reiniciar_contingencia = crear_panel_contingencia(
+            page, db, cloud, uid, _nube_admin)
+        tab_contingencia_btn = ft.Button(
+            content="Contingencia",
+            icon=ft.Icons.SUPPORT_AGENT_ROUNDED,
+            bgcolor="#0B1B4D",
+            color="white",
+            height=36,
+            visible=es_admin,
+            on_click=lambda e: seleccionar_subpanel_gestion("contingencia"),
+        )
+
         def seleccionar_subpanel_gestion(tab):
+            subpanel_contingencia.visible = tab == "contingencia" and es_admin
+            if subpanel_contingencia.visible:
+                reiniciar_contingencia()
             subpanel_despacho.visible = tab == "despacho"
             subpanel_usuarios.visible = (tab == "usuarios") and es_admin
             subpanel_tarifas.visible = tab == "tarifas"
@@ -3473,7 +3571,11 @@ def main(page: ft.Page):
             u_obj = db.obtener_usuario(usuario_id)
             if db.cambiar_estado(uid, usuario_id, activar):
                 if u_obj and cloud.id_token:
-                    cloud.guardar_perfil_usuario(u_obj["rut"], u_obj["nombre"], u_obj["correo"], u_obj["rol"], activar)
+                    if not cloud.guardar_perfil_usuario(u_obj["rut"], u_obj["nombre"], u_obj["correo"], u_obj["rol"],
+                                                        activar, revisado=True):
+                        mostrar_alerta("No se guardó en la nube: repite cuando tengas conexión.", True, 4000)
+                        renderizar_usuarios()
+                        return
                 mostrar_alerta("Usuario activado." if activar else "Usuario suspendido/desactivado.")
             else:
                 mostrar_alerta("No se pudo cambiar el estado.", True)
@@ -3483,7 +3585,12 @@ def main(page: ft.Page):
             u_obj = db.obtener_usuario(usuario_id)
             if db.rechazar_usuario(uid, usuario_id):
                 if u_obj and cloud.id_token:
-                    cloud.eliminar_usuario_nube(u_obj["rut"])
+                    # Se conserva marcada como rechazada para que no pueda autoactivarse
+                    if not cloud.guardar_perfil_usuario(u_obj["rut"], u_obj["nombre"], u_obj["correo"], "usuario",
+                                                        False, revisado=True, rechazado=True):
+                        mostrar_alerta("No se guardó el rechazo en la nube. Repite con conexión.", True, 4000)
+                        renderizar_usuarios()
+                        return
                 mostrar_alerta("Solicitud rechazada.")
             else:
                 mostrar_alerta("Solo se pueden rechazar solicitudes sin pedidos.", True)
@@ -3501,6 +3608,8 @@ def main(page: ft.Page):
                     acciones = []
                 else:
                     estado_txt = "✅ Activo" if u["activo"] else "⏳ Pendiente"
+                    if u["activo"] and u["rut"] in cloud.autoactivados:
+                        estado_txt = "⚠️ Autoactivado"
                     acciones = [
                         ft.Button(
                             content="Suspender" if u["activo"] else "Aprobar",
@@ -3634,7 +3743,7 @@ def main(page: ft.Page):
             [
                 ft.Row(
                     [
-                        ft.Row([tab_despacho_btn, tab_usuarios_btn, tab_tarifas_btn], spacing=6, wrap=True, expand=True),
+                        ft.Row([tab_despacho_btn, tab_usuarios_btn, tab_tarifas_btn, tab_contingencia_btn], spacing=6, wrap=True, expand=True),
                         ft.IconButton(
                             icon=ft.Icons.CLOSE,
                             tooltip="Cerrar Gestión",
@@ -3648,6 +3757,7 @@ def main(page: ft.Page):
                 subpanel_despacho,
                 subpanel_usuarios,
                 subpanel_tarifas,
+                subpanel_contingencia,
             ],
             spacing=8,
         )
@@ -3684,7 +3794,7 @@ def main(page: ft.Page):
                 return
 
             ingreso = calcular_monto(modalidad_actual, skus, arts, km_recorridos=0.0)
-            db.insertar_pedido(
+            nuevo_id = db.insertar_pedido(
                 fecha_val,
                 sg_val,
                 modalidad_actual,
@@ -3697,6 +3807,13 @@ def main(page: ft.Page):
                 hora=estado.get("hora_boleta", ""),
             )
             estado["hora_boleta"] = ""
+            boleta = estado.pop("boleta", None)
+            # Solo se adjunta si el SG sigue siendo el de la boleta (se ignora el control interno)
+            if boleta and (not boleta["sg"] or sg_val.split("-")[0].strip() == boleta["sg"]):
+                try:
+                    db.guardar_boleta(nuevo_id, uid, boleta["datos"])
+                except Exception:
+                    mostrar_alerta("El pedido se guardó, pero no la copia de la boleta.", True, 4000)
 
             txt_sg.value = ""
             txt_skus.value = ""

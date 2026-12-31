@@ -2,6 +2,7 @@
 import hashlib
 import os
 import re
+import unicodedata
 import secrets
 from pathlib import Path
 
@@ -101,3 +102,17 @@ def hash_clave(clave):
     """Hash determinista (PBKDF2 + pepper del servidor): permite la restricción UNIQUE
     y evita recuperar los ids por fuerza bruta si solo se filtra el archivo .db."""
     return hashlib.pbkdf2_hmac("sha256", clave.encode("utf-8"), _pepper(), 200_000).hex()
+
+
+_PALABRA = r"[^\W\d_]+(?:[-'’][^\W\d_]+)*"
+
+
+def validar_nombre(nombre):
+    """Nombre y apellido: letras de cualquier idioma (ñ, tildes), con guion o apóstrofo internos."""
+    texto = unicodedata.normalize("NFC", (nombre or "").strip())
+    return bool(re.fullmatch(rf"{_PALABRA}(?: +{_PALABRA})+", texto))
+
+
+def validar_correo(correo):
+    return bool(re.fullmatch(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}",
+                             (correo or "").strip()))
