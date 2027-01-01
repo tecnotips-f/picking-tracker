@@ -5,7 +5,7 @@ from datetime import datetime
 from pathlib import Path
 from fpdf import FPDF
 
-from calculator import calcular_liquido, TASA_RETENCION_SII
+from calculator import calcular_retenciones_por_registros
 
 
 def _fmt_moneda(valor):
@@ -41,8 +41,26 @@ def _obtener_carpeta_salida():
     return Path.cwd()
 
 
-def _deducir_tarifas_fila(tipo, skus, arts, ingreso, km_recorridos, tarifas_vigentes):
-    """Calcula la tarifa por pedido, detalle unitario y adicional por km si aplica."""
+def _resolver_ruta_logo(nombre="tecnotips_emblema.png"):
+    """Busca el logo de Tecnotips en rutas locales y de Flet/Android."""
+    candidatas = [
+        Path(__file__).resolve().parent / nombre,
+        Path(__file__).resolve().parent / "assets" / nombre,
+        Path.cwd() / nombre,
+        Path.cwd() / "assets" / nombre,
+    ]
+    flet_dir = os.environ.get("FLET_APP_STORAGE_DATA")
+    if flet_dir:
+        candidatas.append(Path(flet_dir) / nombre)
+        candidatas.append(Path(flet_dir) / "assets" / nombre)
+    for ruta in candidatas:
+        if ruta.is_file():
+            return str(ruta)
+    return None
+
+
+def _deducir_tarifas_fila(tipo, skus, arts, ingreso, km_recorridos, tarifas_vigentes, km_ida=0.0, km_vuelta=0.0):
+    """Calcula la tarifa por pedido, detalle unitario y adicional por km (ida y vuelta reales si existen)."""
     tipo_cap = str(tipo).strip().capitalize()
     if tipo_cap not in tarifas_vigentes:
         tipo_cap = "Picking"
@@ -51,27 +69,38 @@ def _deducir_tarifas_fila(tipo, skus, arts, ingreso, km_recorridos, tarifas_vige
     base_vigente = float(t_cfg.get("base", 0.0))
     unidad_vigente = float(t_cfg.get("unidad", 0.0))
     km_cfg = tarifas_vigentes.get("Kilometro", {"base": 117.0, "unidad": 117.0})
-    valor_km_total = float(km_cfg.get("base", 117.0)) + float(km_cfg.get("unidad", 117.0))
+    t_ida = float(km_cfg.get("base", 117.0))
+    t_vuelta = float(km_cfg.get("unidad", 117.0))
 
     skus_int = int(skus or 0)
     arts_int = int(arts or 0)
     ingreso_val = float(ingreso or 0.0)
-    km_val = 0.0 if tipo_cap == "Picking" else float(km_recorridos or 0.0)
 
     if tipo_cap == "Picking":
         cant_aplicable = skus_int
         etiqueta_cant = f"{skus_int} SKU x {_fmt_moneda(unidad_vigente)}"
+        adicional_km = 0.0
+        km_val = 0.0
     else:
         cant_aplicable = arts_int
         etiqueta_cant = f"{arts_int} Cant. x {_fmt_moneda(unidad_vigente)}"
-        if km_val > 0:
-            etiqueta_cant += f" + {km_val:g}km"
+        ki = max(0.0, float(km_ida or 0.0))
+        kv = max(0.0, float(km_vuelta or 0.0))
+        if ki > 0 or kv > 0:
+            km_val = round(ki + kv, 2)
+            adicional_km = ki * t_ida + kv * t_vuelta
+            etiqueta_cant += f" + {ki:g}i/{kv:g}v km"
+        else:
+            km_val = max(0.0, float(km_recorridos or 0.0))
+            adicional_km = km_val * (t_ida + t_vuelta)
+            if km_val > 0:
+                etiqueta_cant += f" + {km_val:g}km"
 
-    calculado_vigente = base_vigente + (cant_aplicable * unidad_vigente) + (km_val * valor_km_total)
+    calculado_vigente = base_vigente + (cant_aplicable * unidad_vigente) + adicional_km
     if abs(calculado_vigente - ingreso_val) <= 1.0:
         base_aplicada = base_vigente
     else:
-        base_aplicada = max(0.0, ingreso_val - (cant_aplicable * unidad_vigente) - (km_val * valor_km_total))
+        base_aplicada = max(0.0, ingreso_val - (cant_aplicable * unidad_vigente) - adicional_km)
 
     return base_aplicada, etiqueta_cant, km_val, ingreso_val
 
@@ -81,11 +110,11 @@ COLUMNAS = [
     ("n", "N", 10, "C"),
     ("fecha", "Fecha", 22, "C"),
     ("hora", "Hora", 13, "C"),
-    ("sg", "SG", 66, "L"),
+    ("sg", "SG", 64, "L"),
     ("tipo", "Tipo", 20, "C"),
     ("skus", "SKUs", 14, "R"),
     ("cant", "Cant.", 14, "R"),
-    ("km", "Km", 12, "R"),
+    ("km", "Km", 14, "R"),
     ("base", "Tarifa Base", 24, "R"),
     ("detalle", "Detalle Variable / Ruta", 44, "R"),
     ("total", "Total", 34, "R"),
@@ -97,10 +126,6 @@ ALTO_LINEA_SG = 4.2    # mm por línea cuando el SG se parte en varias
 
 
 def _partir_texto(pdf, texto, ancho_util):
-    """
-    Parte el texto en líneas que quepan en ancho_util (mm). Prefiere cortar después de un guion
-    y, si un tramo sigue siendo demasiado largo, lo corta por caracteres.
-    """
     if pdf.get_string_width(texto) <= ancho_util:
         return [texto]
     lineas, actual = [], ""
@@ -124,16 +149,28 @@ def _partir_texto(pdf, texto, ancho_util):
 
 
 class _ReportePDF(FPDF):
-    def __init__(self, titulo_periodo, usuario):
+    def __init__(self, titulo_periodo, usuario, ruta_logo=None):
         super().__init__(orientation="L", unit="mm", format="A4")
         self.titulo_periodo = titulo_periodo
         self.usuario = usuario
+        self.ruta_logo = ruta_logo
 
     def header(self):
+        x_texto = 12
+        y_inicio = self.get_y()
+        if self.ruta_logo:
+            try:
+                self.image(self.ruta_logo, x=12, y=y_inicio + 1, w=36, h=13)
+                x_texto = 52
+            except Exception:
+                x_texto = 12
+
+        self.set_xy(x_texto, y_inicio)
         self.set_font("Helvetica", "B", 16)
         self.set_text_color(26, 35, 126)
         self.cell(0, 9, "Gestión de Pedidos", new_x="LMARGIN", new_y="NEXT", align="L")
 
+        self.set_x(x_texto)
         self.set_font("Helvetica", "", 10)
         self.set_text_color(60, 60, 60)
         nombre_u = str(self.usuario.get("nombre", ""))
@@ -147,7 +184,9 @@ class _ReportePDF(FPDF):
             new_y="NEXT",
             align="L",
         )
-        self.ln(3)
+        # Asegura espacio suficiente bajo el logo (13 mm) y texto (15 mm)
+        self.set_y(max(self.get_y(), y_inicio + 16))
+        self.ln(2)
 
         self.set_fill_color(26, 35, 126)
         self.set_text_color(255, 255, 255)
@@ -163,16 +202,16 @@ class _ReportePDF(FPDF):
         self.cell(0, 8, f"Control de Picking - Página {self.page_no()}/{{nb}}", align="C")
 
 
-def generar_pdf_consulta(registros, usuario, titulo_periodo, tarifas_vigentes):
+def generar_pdf_consulta(registros, usuario, titulo_periodo, tarifas_vigentes, tramos_retencion=None):
     """
     registros: filas de DatabaseManager.obtener_pedidos_por_rango:
-    (id, fecha, sg, tipo, skus, articulos, ingreso, km, sincronizado, hora)
-    Las filas sin km (índice 7) o sin hora (índice 9) también se aceptan.
+    (id, fecha, sg, tipo, skus, articulos, ingreso, km, sincronizado, hora, km_ida, km_vuelta)
     """
     if not registros:
         return None
 
-    pdf = _ReportePDF(titulo_periodo=titulo_periodo, usuario=usuario)
+    ruta_logo = _resolver_ruta_logo()
+    pdf = _ReportePDF(titulo_periodo=titulo_periodo, usuario=usuario, ruta_logo=ruta_logo)
     pdf.set_margins(12, 12, 12)
     pdf.set_auto_page_break(auto=True, margin=15)
     pdf.alias_nb_pages()
@@ -191,12 +230,14 @@ def generar_pdf_consulta(registros, usuario, titulo_periodo, tarifas_vigentes):
         fecha, sg, tipo, skus, arts, ingreso = fila[1], fila[2], fila[3], fila[4], fila[5], fila[6]
         km_reg = float(fila[7] or 0.0) if len(fila) > 7 else 0.0
         hora = str(fila[9] or "").strip() if len(fila) > 9 else ""
+        km_ida = float(fila[10] or 0.0) if len(fila) > 10 else 0.0
+        km_vuelta = float(fila[11] or 0.0) if len(fila) > 11 else 0.0
         consecutivo = total_pedidos - idx
 
         skus_int = int(skus or 0)
         arts_int = int(arts or 0)
         base_ap, detalle_var, km_val, total_fila = _deducir_tarifas_fila(
-            tipo, skus_int, arts_int, ingreso, km_reg, tarifas_vigentes
+            tipo, skus_int, arts_int, ingreso, km_reg, tarifas_vigentes, km_ida=km_ida, km_vuelta=km_vuelta
         )
 
         suma_skus += skus_int
@@ -204,7 +245,6 @@ def generar_pdf_consulta(registros, usuario, titulo_periodo, tarifas_vigentes):
         suma_km += km_val
         suma_total += total_fila
 
-        # El SG puede ser largo: si no cabe en su celda se reparte en varias líneas dentro de la misma celda
         lineas_sg = _partir_texto(pdf, str(sg), ANCHO["sg"] - 2)
         alto_fila = max(ALTO_FILA_MIN, len(lineas_sg) * ALTO_LINEA_SG + 2.8)
         if pdf.will_page_break(alto_fila):
@@ -258,15 +298,19 @@ def generar_pdf_consulta(registros, usuario, titulo_periodo, tarifas_vigentes):
     pdf.cell(ANCHO["total"], 8, _fmt_moneda(suma_total), border=1, align="R", fill=True)
     pdf.ln()
 
-    # Retención SII y monto líquido (solo informativo: no se guarda en la base de datos)
-    retencion, liquido = calcular_liquido(suma_total)
-    pct = f"{float(TASA_RETENCION_SII) * 100:.2f}".rstrip("0").rstrip(".").replace(".", ",")
+    # Retención SII desglosada por fecha/porcentaje
+    detalle_ret, _ret_total, liquido = calcular_retenciones_por_registros(registros, tramos_retencion)
     ancho_etiqueta_total = sum(ancho for _c, _t, ancho, _a in COLUMNAS) - ANCHO["total"]
     pdf.set_fill_color(255, 255, 255)
     pdf.set_text_color(60, 60, 60)
-    pdf.cell(ancho_etiqueta_total, 7, f"RETENCIÓN SII ({pct}%):", border=1, align="R", fill=True)
-    pdf.cell(ANCHO["total"], 7, "- " + _fmt_moneda(retencion), border=1, align="R", fill=True)
-    pdf.ln()
+    for item in detalle_ret:
+        etq = f"RETENCIÓN SII ({item['pct_txt']}%)"
+        if len(detalle_ret) > 1:
+            etq += f" sobre {_fmt_moneda(item['bruto'])}"
+        pdf.cell(ancho_etiqueta_total, 7, etq + ":", border=1, align="R", fill=True)
+        pdf.cell(ANCHO["total"], 7, "- " + _fmt_moneda(item["retencion"]), border=1, align="R", fill=True)
+        pdf.ln()
+
     pdf.set_fill_color(200, 230, 201)
     pdf.set_text_color(27, 94, 32)
     pdf.cell(ancho_etiqueta_total, 8, "TOTAL LÍQUIDO:", border=1, align="R", fill=True)

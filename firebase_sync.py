@@ -133,11 +133,9 @@ class FirebaseCloudSync:
                 "activo": {"booleanValue": bool(activo)},
             }
         }
-        # revisado / rechazado solo los escribe el administrador
         if revisado:
             doc["fields"]["revisado"] = {"booleanValue": True}
             doc["fields"]["rechazado"] = {"booleanValue": bool(rechazado)}
-        # updateMask: conserva los campos que no se envían (fecha de registro, etc.)
         url += "?" + "&".join(f"updateMask.fieldPaths={c}" for c in doc["fields"])
         try:
             resp = self._request("PATCH", url, json_body=doc)
@@ -147,7 +145,6 @@ class FirebaseCloudSync:
             return False
 
     def registrar_solicitud(self, rut: str, nombre: str, correo: str) -> bool:
-        """Crea la solicitud (solo si no existe) con la fecha puesta por el servidor."""
         if not self.id_token:
             return False
         nombre_doc = f"projects/{FIREBASE_PROJECT_ID}/databases/(default)/documents/usuarios/{rut.lower()}"
@@ -173,7 +170,6 @@ class FirebaseCloudSync:
             return False
 
     def autoactivar(self, rut: str) -> bool:
-        """Las reglas de Firebase solo lo aceptan pasado el plazo y sin decisión del administrador."""
         if not self.id_token:
             return False
         url = (f"{FIRESTORE_BASE_URL}/usuarios/{rut.lower()}"
@@ -285,6 +281,48 @@ class FirebaseCloudSync:
         except Exception:
             return None
 
+    # -------------------- RETENCIONES SII (SOLO ADMIN ESCRIBE) --------------------
+    def subir_retenciones(self, tramos: list[dict]) -> bool:
+        if not self.id_token:
+            return False
+        url = f"{FIRESTORE_BASE_URL}/config/retenciones"
+        values = []
+        for item in tramos:
+            values.append({
+                "mapValue": {
+                    "fields": {
+                        "desde": {"stringValue": str(item["desde"])},
+                        "tasa": {"doubleValue": float(item["tasa"])},
+                    }
+                }
+            })
+        doc = {"fields": {"tramos": {"arrayValue": {"values": values}}}}
+        try:
+            resp = self._request("PATCH", url, json_body=doc)
+            return resp is not None and resp.status_code == 200
+        except Exception:
+            return False
+
+    def descargar_retenciones(self) -> list[dict] | None:
+        if not self.id_token:
+            return None
+        url = f"{FIRESTORE_BASE_URL}/config/retenciones"
+        try:
+            resp = self._request("GET", url)
+            if resp is None or resp.status_code != 200:
+                return None
+            vals = resp.json().get("fields", {}).get("tramos", {}).get("arrayValue", {}).get("values", [])
+            resultado = []
+            for v in vals:
+                mf = v.get("mapValue", {}).get("fields", {})
+                desde = mf.get("desde", {}).get("stringValue", "")
+                tasa = _leer_numero_firestore(mf.get("tasa", {}), -1.0)
+                if desde and 0.0 <= tasa <= 0.5:
+                    resultado.append({"desde": desde, "tasa": tasa})
+            return resultado if resultado else None
+        except Exception:
+            return None
+
     # -------------------- TARIFAS PERSONALES (Driver / Shopper) --------------------
     def subir_tarifas_usuario(self, rut: str, tarifas: dict) -> bool:
         if not self.id_token:
@@ -303,7 +341,6 @@ class FirebaseCloudSync:
             return False
 
     def descargar_tarifas_usuario(self, rut: str) -> dict | None:
-        """{} si el usuario no tiene tarifas propias; None si hubo un error (no tocar lo local)."""
         if not self.id_token:
             return None
         url = f"{FIRESTORE_BASE_URL}/usuarios/{rut.lower()}/config/tarifas"
@@ -337,6 +374,44 @@ class FirebaseCloudSync:
         except Exception:
             return False
 
+    # -------------------- BASE RUTA / LUGAR DE TRABAJO (POR USUARIO) --------------------
+    def subir_base_ruta(self, rut: str, base_info: dict) -> bool:
+        if not self.id_token:
+            return False
+        url = f"{FIRESTORE_BASE_URL}/usuarios/{rut.lower()}/config/base_ruta"
+        doc = {
+            "fields": {
+                "direccion": {"stringValue": str(base_info.get("direccion", ""))},
+                "lat": {"doubleValue": float(base_info.get("lat", 0.0))},
+                "lon": {"doubleValue": float(base_info.get("lon", 0.0))},
+            }
+        }
+        try:
+            resp = self._request("PATCH", url, json_body=doc)
+            return resp is not None and resp.status_code == 200
+        except Exception:
+            return False
+
+    def descargar_base_ruta(self, rut: str) -> dict | None:
+        if not self.id_token:
+            return None
+        url = f"{FIRESTORE_BASE_URL}/usuarios/{rut.lower()}/config/base_ruta"
+        try:
+            resp = self._request("GET", url)
+            if resp is None or resp.status_code != 200:
+                return None
+            f = resp.json().get("fields", {})
+            direccion = f.get("direccion", {}).get("stringValue", "").strip()
+            if not direccion:
+                return None
+            return {
+                "direccion": direccion,
+                "lat": _leer_numero_firestore(f.get("lat", {}), -33.3563),
+                "lon": _leer_numero_firestore(f.get("lon", {}), -70.5173),
+            }
+        except Exception:
+            return None
+
     # -------------------- PEDIDOS --------------------
     def subir_pedido(self, rut: str, pedido: dict) -> bool:
         if not self.id_token:
@@ -353,6 +428,8 @@ class FirebaseCloudSync:
                 "articulos": {"integerValue": str(int(pedido["articulos"]))},
                 "ingreso": {"doubleValue": float(pedido["ingreso"])},
                 "km_recorridos": {"doubleValue": float(pedido.get("km_recorridos", 0.0) or 0.0)},
+                "km_ida": {"doubleValue": float(pedido.get("km_ida", 0.0) or 0.0)},
+                "km_vuelta": {"doubleValue": float(pedido.get("km_vuelta", 0.0) or 0.0)},
             }
         }
         try:
@@ -373,7 +450,6 @@ class FirebaseCloudSync:
             return False
 
     def descargar_pedidos(self, rut: str) -> list[dict] | None:
-        """Todos los pedidos (página por página). [] si no tiene; None si no se pudo leer."""
         if not self.id_token:
             return None
         url = f"{FIRESTORE_BASE_URL}/usuarios/{rut.lower()}/pedidos?pageSize=300"
@@ -401,6 +477,8 @@ class FirebaseCloudSync:
                     "articulos": int(_leer_numero_firestore(f.get("articulos", {}), 0.0)),
                     "ingreso": _leer_numero_firestore(f.get("ingreso", {}), 0.0),
                     "km_recorridos": _leer_numero_firestore(f.get("km_recorridos", {}), 0.0),
+                    "km_ida": _leer_numero_firestore(f.get("km_ida", {}), 0.0),
+                    "km_vuelta": _leer_numero_firestore(f.get("km_vuelta", {}), 0.0),
                 })
             return resultado
         except Exception:

@@ -16,6 +16,7 @@ from calculator import (
     TARIFAS_POR_DEFECTO,
     TARIFA_KM_IDA_DEFECTO,
     TARIFA_KM_VUELTA_DEFECTO,
+    RETENCIONES_POR_DEFECTO,
     calcular_ingreso,
 )
 
@@ -24,6 +25,12 @@ MINUTOS_BLOQUEO = 15      # duración del bloqueo
 NOMBRE_BD = "picking_tracker.db"
 TIPOS_TARIFA_USUARIO = ("Driver", "Shopper")   # modalidades que cada usuario puede ajustar
 MONTO_MAXIMO = 1_000_000
+
+BASE_RUTA_DEFECTO = {
+    "direccion": "Lider Express, El Rodeo 12850, Lo Barnechea",
+    "lat": -33.3563,
+    "lon": -70.5173,
+}
 
 
 def _contenido(ruta):
@@ -99,6 +106,8 @@ class DatabaseManager:
                     usuario_id INTEGER,
                     sincronizado INTEGER NOT NULL DEFAULT 0,
                     km_recorridos REAL NOT NULL DEFAULT 0,
+                    km_ida REAL NOT NULL DEFAULT 0,
+                    km_vuelta REAL NOT NULL DEFAULT 0,
                     hora TEXT NOT NULL DEFAULT ''
                 )
             """)
@@ -112,6 +121,10 @@ class DatabaseManager:
                 conn.execute("ALTER TABLE pedidos ADD COLUMN sincronizado INTEGER NOT NULL DEFAULT 0")
             if "km_recorridos" not in columnas:
                 conn.execute("ALTER TABLE pedidos ADD COLUMN km_recorridos REAL NOT NULL DEFAULT 0")
+            if "km_ida" not in columnas:
+                conn.execute("ALTER TABLE pedidos ADD COLUMN km_ida REAL NOT NULL DEFAULT 0")
+            if "km_vuelta" not in columnas:
+                conn.execute("ALTER TABLE pedidos ADD COLUMN km_vuelta REAL NOT NULL DEFAULT 0")
             try:
                 conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_usuarios_clave ON usuarios(clave_hash)")
             except sqlite3.IntegrityError:
@@ -126,7 +139,6 @@ class DatabaseManager:
                     creada TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
                 )
             """)
-            # Al borrar un pedido (por cualquier vía) se borra también su boleta
             conn.execute("""
                 CREATE TRIGGER IF NOT EXISTS trg_borrar_boleta AFTER DELETE ON pedidos
                 BEGIN DELETE FROM boletas WHERE pedido_id = OLD.id; END
@@ -154,7 +166,6 @@ class DatabaseManager:
                 "INSERT OR IGNORE INTO tarifas (tipo, base, unidad) VALUES ('Kilometro', ?, ?)",
                 (TARIFA_KM_IDA_DEFECTO, TARIFA_KM_VUELTA_DEFECTO),
             )
-            # Tarifas personales (Driver / Shopper) que sobrescriben las estándar del administrador
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS tarifas_usuario (
                     usuario_id INTEGER NOT NULL,
@@ -167,6 +178,28 @@ class DatabaseManager:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS tarifas_usuario_estado (
                     usuario_id INTEGER PRIMARY KEY,
+                    pendiente INTEGER NOT NULL DEFAULT 0
+                )
+            """)
+            # Historial de retenciones SII por fecha de vigencia
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS retenciones_sii (
+                    vigente_desde TEXT PRIMARY KEY,
+                    tasa REAL NOT NULL
+                )
+            """)
+            for r in RETENCIONES_POR_DEFECTO:
+                conn.execute(
+                    "INSERT OR IGNORE INTO retenciones_sii (vigente_desde, tasa) VALUES (?, ?)",
+                    (r["desde"], float(r["tasa"])),
+                )
+            # Lugar de trabajo (punto de partida y retorno de la ruta) por usuario
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS base_ruta_usuario (
+                    usuario_id INTEGER PRIMARY KEY,
+                    direccion TEXT NOT NULL,
+                    lat REAL NOT NULL,
+                    lon REAL NOT NULL,
                     pendiente INTEGER NOT NULL DEFAULT 0
                 )
             """)
@@ -388,13 +421,100 @@ class DatabaseManager:
             conn.commit()
             return cur.rowcount > 0
 
+    # ------------------------------------------------------------------ retenciones SII
+    def obtener_retenciones(self):
+        """Lista de tramos [{'desde': 'AAAA-MM-DD', 'tasa': float}, ...] ordenada por fecha."""
+        with self.conectar() as conn:
+            filas = conn.execute(
+                "SELECT vigente_desde, tasa FROM retenciones_sii ORDER BY vigente_desde ASC"
+            ).fetchall()
+        if not filas:
+            return [dict(r) for r in RETENCIONES_POR_DEFECTO]
+        return [{"desde": f[0], "tasa": float(f[1])} for f in filas]
+
+    def guardar_retencion(self, solicitante_id, vigente_desde, tasa_pct):
+        """Agrega o actualiza un tramo de retención SII (solo admin). tasa_pct en porcentaje (ej: 16.0)."""
+        desde = str(vigente_desde or "").strip()[:10]
+        try:
+            datetime.strptime(desde, "%Y-%m-%d")
+        except ValueError:
+            return False, "Fecha de vigencia inválida. Usa formato AAAA-MM-DD."
+        try:
+            pct = float(str(tasa_pct).replace(",", "."))
+        except (TypeError, ValueError):
+            return False, "Porcentaje de retención inválido."
+        if not (0.0 <= pct <= 50.0):
+            return False, "El porcentaje debe estar entre 0% y 50%."
+        tasa_dec = round(pct / 100.0, 6)
+        with self.conectar() as conn:
+            if not self._es_admin_activo(conn, solicitante_id):
+                return False, "Solo el administrador puede cambiar la retención SII."
+            conn.execute(
+                "INSERT INTO retenciones_sii (vigente_desde, tasa) VALUES (?, ?) "
+                "ON CONFLICT(vigente_desde) DO UPDATE SET tasa = excluded.tasa",
+                (desde, tasa_dec),
+            )
+            conn.commit()
+        return True, f"Retención SII guardada: {pct:g}% vigente desde {desde}."
+
+    def reemplazar_retenciones_nube(self, tramos):
+        """Actualiza la tabla local con los tramos descargados de Firebase."""
+        if not tramos:
+            return False
+        with self.conectar() as conn:
+            for item in tramos:
+                desde = str(item.get("desde", "")).strip()[:10]
+                tasa = float(item.get("tasa", 0.0))
+                if desde and 0.0 <= tasa <= 0.5:
+                    conn.execute(
+                        "INSERT INTO retenciones_sii (vigente_desde, tasa) VALUES (?, ?) "
+                        "ON CONFLICT(vigente_desde) DO UPDATE SET tasa = excluded.tasa",
+                        (desde, tasa),
+                    )
+            conn.commit()
+        return True
+
+    # ------------------------------------------------------------------ base ruta / lugar de trabajo
+    def obtener_base_ruta(self, usuario_id):
+        with self.conectar() as conn:
+            fila = conn.execute(
+                "SELECT direccion, lat, lon, pendiente FROM base_ruta_usuario WHERE usuario_id = ?",
+                (usuario_id,),
+            ).fetchone()
+        if fila:
+            return {
+                "direccion": fila[0],
+                "lat": float(fila[1]),
+                "lon": float(fila[2]),
+                "pendiente": bool(fila[3]),
+            }
+        return dict(BASE_RUTA_DEFECTO, pendiente=False)
+
+    def guardar_base_ruta(self, usuario_id, direccion, lat, lon, pendiente=1):
+        dir_limpia = str(direccion or "").strip()
+        if not dir_limpia:
+            return False, "La dirección del lugar de trabajo no puede estar vacía."
+        try:
+            lat_f, lon_f = float(lat), float(lon)
+        except (TypeError, ValueError):
+            return False, "Coordenadas inválidas."
+        with self.conectar() as conn:
+            conn.execute(
+                "INSERT INTO base_ruta_usuario (usuario_id, direccion, lat, lon, pendiente) VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT(usuario_id) DO UPDATE SET direccion = excluded.direccion, "
+                "lat = excluded.lat, lon = excluded.lon, pendiente = excluded.pendiente",
+                (usuario_id, dir_limpia, lat_f, lon_f, 1 if pendiente else 0),
+            )
+            conn.commit()
+        return True, "Lugar de trabajo actualizado."
+
+    def marcar_base_ruta_sincronizada(self, usuario_id):
+        with self.conectar() as conn:
+            conn.execute("UPDATE base_ruta_usuario SET pendiente = 0 WHERE usuario_id = ?", (usuario_id,))
+            conn.commit()
+
     # ------------------------------------------------------------------ tarifas
     def obtener_tarifas(self, usuario_id=None):
-        """
-        Tarifas vigentes: {'Picking': {'base': x, 'unidad': y}, ..., 'Kilometro': {'base': 117, 'unidad': 117}}
-        Sin usuario_id devuelve las estándar (las del administrador).
-        Con usuario_id, Driver y Shopper se reemplazan por las tarifas personales de ese usuario si existen.
-        """
         tarifas = {t: dict(v) for t, v in TARIFAS_POR_DEFECTO.items()}
         tarifas["Kilometro"] = {"base": TARIFA_KM_IDA_DEFECTO, "unidad": TARIFA_KM_VUELTA_DEFECTO}
         with self.conectar() as conn:
@@ -409,13 +529,11 @@ class DatabaseManager:
                         tarifas[tipo] = {"base": float(base), "unidad": float(unidad)}
         return tarifas
 
-    # ------------------------------------------------------------------ tarifas personales
     @staticmethod
     def _monto_valido(valor):
         return math.isfinite(valor) and 0 <= valor <= MONTO_MAXIMO
 
     def obtener_tarifas_usuario(self, usuario_id):
-        """Solo las tarifas personales: {'Driver': {'base': x, 'unidad': y}, ...} (vacío si no ajustó ninguna)."""
         with self.conectar() as conn:
             filas = conn.execute(
                 "SELECT tipo, base, unidad FROM tarifas_usuario WHERE usuario_id = ?", (usuario_id,)
@@ -427,7 +545,6 @@ class DatabaseManager:
         }
 
     def guardar_tarifas_usuario(self, usuario_id, nuevas):
-        """Guarda las tarifas personales (solo Driver y Shopper). Cada usuario cambia únicamente las suyas."""
         limpias = {}
         for tipo, t in (nuevas or {}).items():
             if tipo not in TIPOS_TARIFA_USUARIO:
@@ -462,7 +579,6 @@ class DatabaseManager:
         return True, "Tus tarifas fueron actualizadas."
 
     def restablecer_tarifas_usuario(self, usuario_id):
-        """Elimina las tarifas personales: vuelve a regir la tarifa estándar del administrador."""
         with self.conectar() as conn:
             conn.execute("DELETE FROM tarifas_usuario WHERE usuario_id = ?", (usuario_id,))
             conn.execute(
@@ -490,10 +606,6 @@ class DatabaseManager:
             conn.commit()
 
     def reemplazar_tarifas_usuario(self, usuario_id, remotas):
-        """
-        Aplica las tarifas personales descargadas de la nube, salvo que haya cambios locales sin subir.
-        Devuelve True si las aplicó.
-        """
         with self.conectar() as conn:
             fila = conn.execute(
                 "SELECT pendiente FROM tarifas_usuario_estado WHERE usuario_id = ?", (usuario_id,)
@@ -566,36 +678,52 @@ class DatabaseManager:
                                 (pedido_id, usuario_id)).fetchone()
         return bytes(fila[0]) if fila else None
 
-    def insertar_pedido(self, fecha, sg, tipo, skus, articulos, ingreso, usuario_id, sincronizado=0, km_recorridos=0.0, hora=""):
+    def insertar_pedido(
+        self, fecha, sg, tipo, skus, articulos, ingreso, usuario_id,
+        sincronizado=0, km_recorridos=0.0, hora="", km_ida=0.0, km_vuelta=0.0
+    ):
         tipo_cap = str(tipo).strip().capitalize()
-        km_val = 0.0 if tipo_cap == "Picking" else float(km_recorridos or 0.0)
+        if tipo_cap == "Picking":
+            km_val, ki_val, kv_val = 0.0, 0.0, 0.0
+        else:
+            ki_val = float(km_ida or 0.0)
+            kv_val = float(km_vuelta or 0.0)
+            km_val = round(ki_val + kv_val, 2) if (ki_val > 0 or kv_val > 0) else float(km_recorridos or 0.0)
         with self.conectar() as conn:
             cur = conn.execute(
                 """
-                INSERT INTO pedidos (fecha, hora, sg, tipo, skus, articulos, ingreso, usuario_id, sincronizado, km_recorridos)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO pedidos (fecha, hora, sg, tipo, skus, articulos, ingreso, usuario_id, sincronizado, km_recorridos, km_ida, km_vuelta)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (fecha, hora or "", sg, tipo, skus, articulos, ingreso, usuario_id, sincronizado, km_val),
+                (fecha, hora or "", sg, tipo, skus, articulos, ingreso, usuario_id, sincronizado, km_val, ki_val, kv_val),
             )
             conn.commit()
             return cur.lastrowid
 
-    def actualizar_pedido(self, pedido_id, usuario_id, fecha, sg, tipo, skus, articulos, ingreso, km_recorridos=0.0):
+    def actualizar_pedido(
+        self, pedido_id, usuario_id, fecha, sg, tipo, skus, articulos, ingreso,
+        km_recorridos=0.0, km_ida=0.0, km_vuelta=0.0
+    ):
         tipo_cap = str(tipo).strip().capitalize()
-        km_val = 0.0 if tipo_cap == "Picking" else float(km_recorridos or 0.0)
+        if tipo_cap == "Picking":
+            km_val, ki_val, kv_val = 0.0, 0.0, 0.0
+        else:
+            ki_val = float(km_ida or 0.0)
+            kv_val = float(km_vuelta or 0.0)
+            km_val = round(ki_val + kv_val, 2) if (ki_val > 0 or kv_val > 0) else float(km_recorridos or 0.0)
         with self.conectar() as conn:
             conn.execute(
                 """
                 UPDATE pedidos
-                SET fecha = ?, sg = ?, tipo = ?, skus = ?, articulos = ?, ingreso = ?, km_recorridos = ?, sincronizado = 0
+                SET fecha = ?, sg = ?, tipo = ?, skus = ?, articulos = ?, ingreso = ?,
+                    km_recorridos = ?, km_ida = ?, km_vuelta = ?, sincronizado = 0
                 WHERE id = ? AND usuario_id = ?
                 """,
-                (fecha, sg, tipo, skus, articulos, ingreso, km_val, pedido_id, usuario_id),
+                (fecha, sg, tipo, skus, articulos, ingreso, km_val, ki_val, kv_val, pedido_id, usuario_id),
             )
             conn.commit()
 
     def buscar_pedidos_por_sg(self, usuario_id, termino):
-        """Busca pedidos del usuario por SG (coincidencia exacta primero, luego parcial)."""
         t = str(termino or "").strip()
         if not t:
             return []
@@ -603,7 +731,8 @@ class DatabaseManager:
             exactas = conn.execute(
                 """
                 SELECT id, fecha, sg, tipo, skus, articulos, ingreso,
-                       COALESCE(km_recorridos, 0), COALESCE(sincronizado, 0), COALESCE(hora, '')
+                       COALESCE(km_recorridos, 0), COALESCE(sincronizado, 0), COALESCE(hora, ''),
+                       COALESCE(km_ida, 0), COALESCE(km_vuelta, 0)
                 FROM pedidos
                 WHERE usuario_id = ? AND LOWER(TRIM(sg)) = LOWER(?)
                 ORDER BY fecha DESC, id DESC
@@ -616,7 +745,8 @@ class DatabaseManager:
             return conn.execute(
                 """
                 SELECT id, fecha, sg, tipo, skus, articulos, ingreso,
-                       COALESCE(km_recorridos, 0), COALESCE(sincronizado, 0), COALESCE(hora, '')
+                       COALESCE(km_recorridos, 0), COALESCE(sincronizado, 0), COALESCE(hora, ''),
+                       COALESCE(km_ida, 0), COALESCE(km_vuelta, 0)
                 FROM pedidos
                 WHERE usuario_id = ? AND LOWER(sg) LIKE LOWER(?)
                 ORDER BY fecha DESC, id DESC
@@ -624,13 +754,15 @@ class DatabaseManager:
                 (usuario_id, f"%{t}%"),
             ).fetchall()
 
-    def asignar_km_a_sg(self, usuario_id, sg, km_recorridos, tarifas=None):
-        """Aplica el adicional de kilómetros (ida + vuelta) únicamente al SG indicado si es Driver o Shopper."""
+    def asignar_km_a_sg(self, usuario_id, sg, km_ida, km_vuelta=None, tarifas=None):
+        """Aplica los kilómetros reales (ida y vuelta) únicamente al SG indicado si es Driver o Shopper."""
         sg_limpio = str(sg or "").strip()
         if not sg_limpio:
             return False, "Debes indicar un número de SG válido."
-        km_val = round(max(0.0, float(km_recorridos or 0.0)), 2)
-        if km_val <= 0:
+        ki_val = round(max(0.0, float(km_ida or 0.0)), 2)
+        kv_val = round(max(0.0, float(km_vuelta if km_vuelta is not None else ki_val)), 2)
+        km_total = round(ki_val + kv_val, 2)
+        if km_total <= 0:
             return False, "La distancia calculada debe ser mayor a 0 km."
 
         tarifas_vig = tarifas or self.obtener_tarifas(usuario_id)
@@ -658,27 +790,28 @@ class DatabaseManager:
                 int(skus or 0),
                 int(articulos or 0),
                 tarifas=tarifas_vig,
-                km_recorridos=km_val,
+                km_ida=ki_val,
+                km_vuelta=kv_val,
                 tarifa_km_ida=float(km_cfg.get("base", TARIFA_KM_IDA_DEFECTO)),
                 tarifa_km_vuelta=float(km_cfg.get("unidad", TARIFA_KM_VUELTA_DEFECTO)),
             )
             conn.execute(
                 """
                 UPDATE pedidos
-                SET km_recorridos = ?, ingreso = ?, sincronizado = 0
+                SET km_recorridos = ?, km_ida = ?, km_vuelta = ?, ingreso = ?, sincronizado = 0
                 WHERE id = ? AND usuario_id = ?
                 """,
-                (km_val, nuevo_ingreso, p_id, usuario_id),
+                (km_total, ki_val, kv_val, nuevo_ingreso, p_id, usuario_id),
             )
             conn.commit()
-            return True, f"SG {sg_limpio} actualizado: {km_val} km asignados (Nuevo total: $ {nuevo_ingreso:,.0f}).".replace(",", ".")
+            return True, f"SG {sg_limpio} actualizado: {ki_val:g} km ida + {kv_val:g} km vuelta (Total: $ {nuevo_ingreso:,.0f}).".replace(",", ".")
 
     def obtener_pedidos_despacho_recientes(self, usuario_id, limite=40):
-        """Lista pedidos Driver/Shopper recientes del usuario para seleccionarlos rápido en Despacho."""
         with self.conectar() as conn:
             return conn.execute(
                 """
-                SELECT id, fecha, sg, tipo, skus, articulos, ingreso, COALESCE(km_recorridos, 0)
+                SELECT id, fecha, sg, tipo, skus, articulos, ingreso,
+                       COALESCE(km_recorridos, 0), COALESCE(km_ida, 0), COALESCE(km_vuelta, 0)
                 FROM pedidos
                 WHERE usuario_id = ? AND LOWER(tipo) IN ('driver', 'shopper')
                 ORDER BY fecha DESC, id DESC
@@ -692,7 +825,8 @@ class DatabaseManager:
             cursor = conn.cursor()
             cursor.execute(
                 """
-                SELECT id, sg, tipo, skus, articulos, ingreso, COALESCE(km_recorridos, 0)
+                SELECT id, sg, tipo, skus, articulos, ingreso,
+                       COALESCE(km_recorridos, 0), COALESCE(km_ida, 0), COALESCE(km_vuelta, 0)
                 FROM pedidos WHERE fecha = ? AND usuario_id = ? ORDER BY id DESC
                 """,
                 (fecha, usuario_id),
@@ -700,14 +834,14 @@ class DatabaseManager:
             return cursor.fetchall()
 
     def obtener_pedidos_por_rango(self, fecha_desde, fecha_hasta, usuario_id):
-        """Pedidos del usuario entre dos fechas (inclusive, AAAA-MM-DD), más recientes primero.
-        Columnas: id, fecha, sg, tipo, skus, articulos, ingreso, km, sincronizado, hora."""
+        """Columnas: id, fecha, sg, tipo, skus, articulos, ingreso, km, sincronizado, hora, km_ida, km_vuelta."""
         with self.conectar() as conn:
             cursor = conn.cursor()
             cursor.execute(
                 """
                 SELECT id, fecha, sg, tipo, skus, articulos, ingreso, COALESCE(km_recorridos, 0),
-                       COALESCE(sincronizado, 0), COALESCE(hora, '')
+                       COALESCE(sincronizado, 0), COALESCE(hora, ''),
+                       COALESCE(km_ida, 0), COALESCE(km_vuelta, 0)
                 FROM pedidos WHERE fecha BETWEEN ? AND ? AND usuario_id = ?
                 ORDER BY fecha DESC, id DESC
                 """,
@@ -726,7 +860,7 @@ class DatabaseManager:
             filas = conn.execute(
                 """
                 SELECT id, fecha, sg, tipo, skus, articulos, ingreso, COALESCE(km_recorridos, 0),
-                       COALESCE(hora, '')
+                       COALESCE(hora, ''), COALESCE(km_ida, 0), COALESCE(km_vuelta, 0)
                 FROM pedidos WHERE usuario_id = ? AND sincronizado = 0
                 ORDER BY id ASC
                 """,
@@ -743,6 +877,8 @@ class DatabaseManager:
                     "ingreso": f[6],
                     "km_recorridos": float(f[7] or 0.0),
                     "hora": f[8] or "",
+                    "km_ida": float(f[9] or 0.0),
+                    "km_vuelta": float(f[10] or 0.0),
                 }
                 for f in filas
             ]
@@ -760,30 +896,31 @@ class DatabaseManager:
                 if not sg:
                     continue
                 km_nube = float(p.get("km_recorridos", 0.0) or 0.0)
+                ki_nube = float(p.get("km_ida", 0.0) or 0.0)
+                kv_nube = float(p.get("km_vuelta", 0.0) or 0.0)
                 if str(p.get("tipo", "")).strip().capitalize() == "Picking":
-                    km_nube = 0.0
+                    km_nube, ki_nube, kv_nube = 0.0, 0.0, 0.0
                 existe = conn.execute(
                     "SELECT 1 FROM pedidos WHERE sg = ? AND usuario_id = ?",
                     (sg, usuario_id),
                 ).fetchone()
                 if existe:
-                    # Actualiza hora y cambios hechos en el otro teléfono, sin pisar ediciones sin subir
                     conn.execute(
                         """
                         UPDATE pedidos SET fecha = ?, hora = COALESCE(NULLIF(?, ''), hora), tipo = ?,
-                               skus = ?, articulos = ?, ingreso = ?, km_recorridos = ?
+                               skus = ?, articulos = ?, ingreso = ?, km_recorridos = ?, km_ida = ?, km_vuelta = ?
                         WHERE sg = ? AND usuario_id = ? AND sincronizado = 1
                         """,
                         (p["fecha"], p.get("hora") or "", p["tipo"], p["skus"], p["articulos"],
-                         p["ingreso"], km_nube, sg, usuario_id),
+                         p["ingreso"], km_nube, ki_nube, kv_nube, sg, usuario_id),
                     )
                 else:
                     conn.execute(
                         """
-                        INSERT INTO pedidos (fecha, hora, sg, tipo, skus, articulos, ingreso, usuario_id, sincronizado, km_recorridos)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+                        INSERT INTO pedidos (fecha, hora, sg, tipo, skus, articulos, ingreso, usuario_id, sincronizado, km_recorridos, km_ida, km_vuelta)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
                         """,
-                        (p["fecha"], p.get("hora") or "", sg, p["tipo"], p["skus"], p["articulos"], p["ingreso"], usuario_id, km_nube),
+                        (p["fecha"], p.get("hora") or "", sg, p["tipo"], p["skus"], p["articulos"], p["ingreso"], usuario_id, km_nube, ki_nube, kv_nube),
                     )
                     importados += 1
             conn.commit()
