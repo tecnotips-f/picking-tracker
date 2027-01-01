@@ -2959,6 +2959,13 @@ def main(page: ft.Page):
                         return val[:5]
             return "-"
 
+        def abrir_boleta_pedido(pedido_id):
+            datos = db.obtener_boleta(pedido_id, uid)
+            if datos:
+                _ver_boleta(datos)
+            else:
+                mostrar_alerta("No hay registro de boleta.", False, 2500)
+
         def renderizar_tabla(registros):
             lista_pedidos_container.controls.clear()
             total_dinero = 0.0
@@ -3000,6 +3007,13 @@ def main(page: ft.Page):
                                         ft.Text(fmt_moneda(ingreso), size=16, weight=ft.FontWeight.BOLD, color=COLOR_PRIMARY),
                                         ft.Row(
                                             [
+                                                ft.IconButton(
+                                                    icon=ft.Icons.RECEIPT_LONG_ROUNDED,
+                                                    icon_size=18,
+                                                    icon_color=COLOR_ACCENT,
+                                                    tooltip="Ver boleta",
+                                                    on_click=lambda e, pid=p_id: abrir_boleta_pedido(pid),
+                                                ),
                                                 ft.IconButton(
                                                     icon=ft.Icons.EDIT_OUTLINED,
                                                     icon_size=18,
@@ -3870,6 +3884,55 @@ def main(page: ft.Page):
             tarjeta_resumen.visible = True
             actualizar_vista_diaria()
 
+        def ofrecer_pdf(ruta):
+            """El PDF queda en la carpeta privada de la app: aquí se abre o se saca a una visible."""
+            nombre = os.path.basename(ruta)
+
+            async def compartir(e):
+                try:
+                    servicio = ft.Share()
+                    page.services.append(servicio)
+                    await servicio.share_files([ft.ShareFile.from_path(ruta)])
+                except Exception:
+                    mostrar_alerta("No se pudo abrir. Usa «Guardar en el teléfono».", True, 4000)
+
+            async def guardar(e):
+                try:
+                    with open(ruta, "rb") as archivo:
+                        contenido = archivo.read()
+                    selector = ft.FilePicker()
+                    page.services.append(selector)
+                    destino = await selector.save_file(file_name=nombre, src_bytes=contenido)
+                    if destino or page.web:
+                        mostrar_alerta("PDF guardado.", False, 3000)
+                except Exception:
+                    mostrar_alerta("No se pudo guardar el PDF.", True, 4000)
+
+            if not es_movil and not page.web:
+                try:
+                    os.startfile(ruta)          # Windows: se abre directamente
+                    return
+                except (AttributeError, OSError):
+                    pass
+
+            dialogo = ft.AlertDialog(
+                title=ft.Text("PDF listo"),
+                content=ft.Text(nombre),
+                actions=[
+                    ft.Button(content="Ver o compartir", icon=ft.Icons.PICTURE_AS_PDF_ROUNDED,
+                              on_click=compartir, visible=not page.web),
+                    ft.Button(content="Guardar en el teléfono", icon=ft.Icons.DOWNLOAD_ROUNDED,
+                              on_click=guardar),
+                    ft.TextButton("Más tarde", on_click=lambda e: cerrar()),
+                ],
+            )
+
+            def cerrar():
+                dialogo.open = False
+                page.update()
+
+            page.show_dialog(dialogo)
+
         def exportar_pdf_consulta(e=None):
             if not sesion_activa():
                 return
@@ -3884,14 +3947,7 @@ def main(page: ft.Page):
                     tarifas["vigentes"],
                 )
                 if ruta_pdf:
-                    mostrar_alerta(f"PDF guardado en: {ruta_pdf}", es_error=False, ms=4500)
-                    if platform.system() == "Windows":
-                        try:
-                            os.startfile(ruta_pdf)
-                        except Exception:
-                            pass
-                    else:
-                        abrir_enlace_externo(f"file://{ruta_pdf}")
+                    ofrecer_pdf(str(ruta_pdf))
             except Exception as ex:
                 mostrar_alerta(f"No se pudo generar el PDF: {ex}", es_error=True, ms=4000)
 
